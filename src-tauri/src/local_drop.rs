@@ -68,10 +68,23 @@ impl LocalDropState {
 }
 
 fn detect_lan_ip() -> String {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return addr.ip().to_string();
+    let probes = [
+        "8.8.8.8:80",
+        "192.168.137.1:80",
+        "192.168.1.1:80",
+        "192.168.0.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ];
+    for target in probes {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(target).is_ok() {
+                if let Ok(addr) = sock.local_addr() {
+                    let ip = addr.ip();
+                    if !ip.is_loopback() && !ip.to_string().starts_with("169.254.") {
+                        return ip.to_string();
+                    }
+                }
             }
         }
     }
@@ -89,18 +102,102 @@ fn drop_save_dir() -> PathBuf {
 }
 
 fn sanitize_filename(raw: &str) -> String {
-    let cleaned: String = raw
+    let base_name = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let cleaned: String = base_name
         .chars()
         .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+            _ if c.is_control() => '_',
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim();
+    let trimmed = cleaned.trim().trim_matches('.');
     if trimmed.is_empty() {
         format!("file-{}", chrono::Utc::now().timestamp())
     } else {
         trimmed.to_string()
+    }
+}
+
+fn unique_save_path(dir: &std::path::Path, safe_name: &str) -> (PathBuf, String) {
+    let candidate = dir.join(safe_name);
+    if !candidate.exists() {
+        return (candidate, safe_name.to_string());
+    }
+    let path = std::path::Path::new(safe_name);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    for idx in 1..=999 {
+        let next_name = if ext.is_empty() {
+            format!("{} ({})", stem, idx)
+        } else {
+            format!("{} ({}).{}", stem, idx, ext)
+        };
+        let next_path = dir.join(&next_name);
+        if !next_path.exists() {
+            return (next_path, next_name);
+        }
+    }
+    let fallback = format!("{}-{}", chrono::Utc::now().timestamp_millis(), safe_name);
+    (dir.join(&fallback), fallback)
+}
+
+fn mime_type_for_name(name: &str) -> &'static str {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "log" | "csv" => "text/plain; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+fn rfc5987_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn ascii_fallback_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.trim().is_empty() {
+        "download".to_string()
+    } else {
+        cleaned
     }
 }
 
@@ -297,15 +394,30 @@ async fn handle_http_connection(
             headers.insert(k.trim().to_lowercase(), v.trim().to_string());
         }
     }
+    let has_content_length = headers.contains_key("content-length");
     let content_length: usize = headers
         .get("content-length")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    let is_chunked = headers
+        .get("transfer-encoding")
+        .map(|s| s.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+    if headers
+        .get("expect")
+        .map(|s| s.to_ascii_lowercase().contains("100-continue"))
+        .unwrap_or(false)
+    {
+        if stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() {
+            return;
+        }
+    }
     let leftover = &header_buf[header_end..];
+    let path_only = target.split('?').next().unwrap_or(target);
 
     // SSE stream
-    if method == "GET" && target == "/events" {
-        let sse_hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n";
+    if method == "GET" && path_only == "/events" {
+        let sse_hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n: connected\n\n";
         if stream.write_all(sse_hdr.as_bytes()).await.is_err() {
             return;
         }
@@ -339,18 +451,29 @@ async fn handle_http_connection(
         return;
     }
 
-    if method == "GET" && (target == "/" || target.starts_with("/?")) {
+    if method == "GET" && path_only == "/api/files" {
+        let files = state.shared_files.lock().await.clone();
+        let json = serde_json::to_string(&files).unwrap_or_else(|_| "[]".to_string());
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            json.len(),
+            json
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    } else if method == "GET" && path_only == "/" {
         let files = state.shared_files.lock().await.clone();
         let html = mobile_web_ui(&files);
         let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             html.len(),
             html
         );
         let _ = stream.write_all(resp.as_bytes()).await;
-    } else if method == "GET" && target.starts_with("/download/") {
-        // File download
-        let id = target.trim_start_matches("/download/");
+    } else if method == "GET" && (path_only.starts_with("/download/") || path_only.starts_with("/view/")) {
+        let inline_mode = path_only.starts_with("/view/");
+        let id = path_only
+            .trim_start_matches("/download/")
+            .trim_start_matches("/view/");
         let found = {
             let files = state.shared_files.lock().await;
             files.iter().find(|f| f.id == id).cloned()
@@ -358,9 +481,16 @@ async fn handle_http_connection(
         if let Some(f) = found {
             if let Ok(mut file) = tokio::fs::File::open(&f.path).await {
                 let len = file.metadata().await.map(|m| m.len()).unwrap_or(f.size_bytes);
+                let mime = mime_type_for_name(&f.name);
+                let disp = if inline_mode { "inline" } else { "attachment" };
+                let ascii_name = ascii_fallback_filename(&f.name);
+                let utf8_name = rfc5987_encode(&f.name);
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    f.name.replace('"', "_"),
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Disposition: {}; filename=\"{}\"; filename*=UTF-8''{}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    mime,
+                    disp,
+                    ascii_name,
+                    utf8_name,
                     len
                 );
                 if stream.write_all(header.as_bytes()).await.is_ok() {
@@ -383,8 +513,7 @@ async fn handle_http_connection(
         let _ = stream
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found")
             .await;
-    } else if method == "POST" && target.starts_with("/upload") {
-        // File upload
+    } else if method == "POST" && path_only == "/upload" {
         let raw_name = target
             .split("name=")
             .nth(1)
@@ -392,29 +521,83 @@ async fn handle_http_connection(
             .map(url_decode)
             .unwrap_or_else(|| format!("upload-{}", chrono::Utc::now().timestamp()));
         let safe_name = sanitize_filename(&raw_name);
-        let save_path = drop_save_dir().join(&safe_name);
+        let (save_path, final_name) = unique_save_path(&drop_save_dir(), &safe_name);
 
         if let Ok(mut out_file) = tokio::fs::File::create(&save_path).await {
             let mut written: usize = 0;
-            if !leftover.is_empty() {
-                let to_write = leftover.len().min(content_length);
-                if out_file.write_all(&leftover[..to_write]).await.is_ok() {
-                    written += to_write;
-                }
-            }
-            let mut buf = vec![0u8; 256 * 1024];
-            while written < content_length {
-                let remain = content_length - written;
-                let max_read = remain.min(buf.len());
-                match stream.read(&mut buf[..max_read]).await {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if out_file.write_all(&buf[..n]).await.is_err() {
-                            break;
+            if is_chunked {
+                let mut chunk_buf = leftover.to_vec();
+                let mut tmp = vec![0u8; 256 * 1024];
+                loop {
+                    while !chunk_buf.windows(2).any(|w| w == b"\r\n") {
+                        match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => chunk_buf.extend_from_slice(&tmp[..n]),
                         }
-                        written += n;
                     }
-                    Err(_) => break,
+                    let Some(line_pos) = chunk_buf.windows(2).position(|w| w == b"\r\n") else {
+                        break;
+                    };
+                    let size_str = String::from_utf8_lossy(&chunk_buf[..line_pos]);
+                    let size_hex = size_str.split(';').next().unwrap_or("").trim();
+                    let Ok(chunk_size) = usize::from_str_radix(size_hex, 16) else {
+                        break;
+                    };
+                    chunk_buf.drain(..line_pos + 2);
+                    if chunk_size == 0 {
+                        break;
+                    }
+                    while chunk_buf.len() < chunk_size + 2 {
+                        match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => chunk_buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    let take = chunk_buf.len().min(chunk_size);
+                    if take > 0 && out_file.write_all(&chunk_buf[..take]).await.is_ok() {
+                        written += take;
+                    }
+                    let drain_end = (chunk_size + 2).min(chunk_buf.len());
+                    chunk_buf.drain(..drain_end);
+                }
+            } else if has_content_length {
+                if !leftover.is_empty() {
+                    let to_write = leftover.len().min(content_length);
+                    if out_file.write_all(&leftover[..to_write]).await.is_ok() {
+                        written += to_write;
+                    }
+                }
+                let mut buf = vec![0u8; 256 * 1024];
+                while written < content_length {
+                    let remain = content_length - written;
+                    let max_read = remain.min(buf.len());
+                    match stream.read(&mut buf[..max_read]).await {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if out_file.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                            written += n;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            } else {
+                if !leftover.is_empty() && out_file.write_all(leftover).await.is_ok() {
+                    written += leftover.len();
+                }
+                let mut buf = vec![0u8; 256 * 1024];
+                loop {
+                    match stream.read(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if out_file.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                            written += n;
+                        }
+                        Err(_) => break,
+                    }
                 }
             }
             let _ = out_file.flush().await;
@@ -422,7 +605,7 @@ async fn handle_http_connection(
             let item = ReceivedDropItem {
                 id: Uuid::new_v4().to_string(),
                 kind: "file".into(),
-                name: safe_name,
+                name: final_name.clone(),
                 content_or_path: save_path.to_string_lossy().to_string(),
                 size_bytes: written as u64,
                 timestamp: chrono::Utc::now().timestamp_millis(),
@@ -433,23 +616,41 @@ async fn handle_http_connection(
                 rec.truncate(20);
             }
             let _ = app.emit("gravi:drop-received", &item);
-            let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
-                .await;
+            let resp_json = serde_json::json!({
+                "ok": true,
+                "name": final_name,
+                "size_bytes": written
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_json.len(),
+                resp_json
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
         } else {
             let _ = stream
                 .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\nConnection: close\r\n\r\nError")
                 .await;
         }
-    } else if method == "POST" && target == "/text" {
+    } else if method == "POST" && path_only == "/text" {
         let mut body = leftover.to_vec();
         let mut buf = [0u8; 4096];
-        while body.len() < content_length && body.len() < 1024 * 1024 {
+        let limit = if has_content_length {
+            content_length.min(1024 * 1024)
+        } else {
+            1024 * 1024
+        };
+        while body.len() < limit {
             let Ok(n) = stream.read(&mut buf).await else { break };
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             body.extend_from_slice(&buf[..n]);
         }
-        body.truncate(content_length);
+        if has_content_length {
+            body.truncate(content_length);
+        }
         let text = String::from_utf8_lossy(&body).trim().to_string();
         if !text.is_empty() {
             let item = ReceivedDropItem {
@@ -498,6 +699,39 @@ async fn build_status(state: &LocalDropState) -> LocalDropStatus {
         shared_files,
         received_items,
         save_dir: drop_save_dir().to_string_lossy().to_string(),
+    }
+}
+
+async fn add_paths_to_drop(ld: &Arc<LocalDropState>, paths: Vec<String>) {
+    let mut files = ld.shared_files.lock().await;
+    for path in paths {
+        let p = PathBuf::from(&path);
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if files.iter().any(|f| f.path == path) {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone());
+        let item = SharedDropFile {
+            id: Uuid::new_v4().to_string(),
+            name,
+            path,
+            size_bytes: meta.len(),
+        };
+        if let Ok(evt) = serde_json::to_string(&serde_json::json!({
+            "type": "new_file",
+            "file": &item
+        })) {
+            let _ = ld.sse_tx.send(evt);
+        }
+        files.insert(0, item);
     }
 }
 
@@ -581,33 +815,7 @@ pub async fn add_local_drop_files(
     paths: Vec<String>,
 ) -> Result<LocalDropStatus, String> {
     let ld = state.local_drop.clone();
-    {
-        let mut files = ld.shared_files.lock().await;
-        for path in paths {
-            if files.iter().any(|f| f.path == path) {
-                continue;
-            }
-            let p = PathBuf::from(&path);
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.clone());
-            let size_bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-            let item = SharedDropFile {
-                id: Uuid::new_v4().to_string(),
-                name,
-                path,
-                size_bytes,
-            };
-            if let Ok(evt) = serde_json::to_string(&serde_json::json!({
-                "type": "new_file",
-                "file": &item
-            })) {
-                let _ = ld.sse_tx.send(evt);
-            }
-            files.insert(0, item);
-        }
-    }
+    add_paths_to_drop(&ld, paths).await;
     Ok(build_status(&ld).await)
 }
 
@@ -628,4 +836,153 @@ pub async fn remove_local_drop_file(
         let _ = ld.sse_tx.send(evt);
     }
     Ok(build_status(&ld).await)
+}
+
+#[tauri::command]
+pub async fn pick_local_drop_files(
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<LocalDropStatus, String> {
+    let ld = state.local_drop.clone();
+    #[cfg(target_os = "windows")]
+    let picked = tokio::task::spawn_blocking(|| -> Vec<String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let ps = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Pilih file untuk dibagikan ke HP lewat Gravi'
+$dlg.Multiselect = $true
+$dlg.Filter = 'Semua File (*.*)|*.*'
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    $dlg.FileNames | ForEach-Object { Write-Output $_ }
+}
+"#;
+        let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+
+    #[cfg(not(target_os = "windows"))]
+    let picked: Vec<String> = Vec::new();
+
+    if !picked.is_empty() {
+        add_paths_to_drop(&ld, picked).await;
+    }
+    Ok(build_status(&ld).await)
+}
+
+#[tauri::command]
+pub fn open_drop_folder() -> Result<(), String> {
+    let dir = drop_save_dir();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Gagal membuka folder: {}", e))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_drop_item(
+    state: tauri::State<'_, crate::AppState>,
+    path: String,
+) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Err("File tidak ditemukan lagi di disk.".into());
+    }
+    let save_root = std::fs::canonicalize(drop_save_dir()).ok();
+    let canon = std::fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    let in_drop_dir = save_root
+        .as_ref()
+        .map(|root| canon.starts_with(root))
+        .unwrap_or(false);
+    let known_received = state
+        .local_drop
+        .received_items
+        .lock()
+        .await
+        .iter()
+        .any(|x| x.kind == "file" && x.content_or_path == path);
+    if !in_drop_dir && !known_received {
+        return Err("Lokasi file di luar folder GraviDrop.".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(&canon)
+            .spawn()
+            .map_err(|e| format!("Gagal membuka file: {}", e))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&canon).spawn();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_drop_item(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    #[cfg(target_os = "windows")]
+    {
+        if target.exists() {
+            let arg = format!("/select,{}", target.to_string_lossy());
+            let _ = std::process::Command::new("explorer")
+                .arg(arg)
+                .spawn()
+                .map_err(|e| format!("Gagal membuka Explorer: {}", e))?;
+        } else {
+            open_drop_folder()?;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+        open_drop_folder()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        mime_type_for_name, rfc5987_encode, sanitize_filename, unique_save_path, url_decode,
+    };
+
+    #[test]
+    fn sanitize_and_unique_paths_avoid_overwrites() {
+        assert_eq!(sanitize_filename("../foo:bar?.png"), "foo_bar_.png");
+        assert_eq!(url_decode("hello%20world+1.pdf"), "hello world 1.pdf");
+        assert_eq!(mime_type_for_name("Photo.JPG"), "image/jpeg");
+        assert_eq!(rfc5987_encode("foto liburan.png"), "foto%20liburan.png");
+
+        let dir = std::env::temp_dir().join("gravi_drop_test_dir");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p1, n1) = unique_save_path(&dir, "note.txt");
+        assert_eq!(n1, "note.txt");
+        std::fs::write(&p1, b"1").unwrap();
+        let (_p2, n2) = unique_save_path(&dir, "note.txt");
+        assert_eq!(n2, "note (1).txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -101,6 +101,10 @@ export const tauriApi = {
     safeInvoke<LocalDropStatus>("add_local_drop_files", { paths }),
   removeLocalDropFile: (id: string) =>
     safeInvoke<LocalDropStatus>("remove_local_drop_file", { id }),
+  pickLocalDropFiles: () => safeInvoke<LocalDropStatus>("pick_local_drop_files"),
+  openDropFolder: () => safeInvoke<void>("open_drop_folder"),
+  openDropItem: (path: string) => safeInvoke<void>("open_drop_item", { path }),
+  revealDropItem: (path: string) => safeInvoke<void>("reveal_drop_item", { path }),
   getHardwareStatus: () => safeInvoke<HardwareStatus>("get_hardware_status"),
   getWifiCredentials: () => safeInvoke<WifiCredentials>("get_wifi_credentials"),
   openBluetoothSettings: () => safeInvoke<void>("open_bluetooth_settings"),
