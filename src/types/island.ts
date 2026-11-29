@@ -35,7 +35,9 @@ export type GraviMood =
   | "capslock"
   | "celebrate"
   | "notif"
-  | "panic";
+  | "panic"
+  | "pomo_break"
+  | "pomo_focus";
 
 export interface AiSession {
   id: string;

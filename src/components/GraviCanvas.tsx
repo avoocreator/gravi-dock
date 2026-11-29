@@ -18,6 +18,8 @@ const CYCLE_MOODS: GraviMood[] = [
   "wink",
   "excited",
   "celebrate",
+  "pomo_break",
+  "pomo_focus",
   "cool",
   "shy",
   "surprised",
@@ -236,6 +238,12 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
         bobY = -Math.abs(Math.sin(t * 8.0)) * 3.0 * s;
       } else if (activeMood === "happy" || activeMood === "love" || activeMood === "battery_full") {
         bobY = -Math.abs(Math.sin(t * 5.8)) * 3.2 * s;
+      } else if (activeMood === "pomo_break") {
+        bobY = Math.sin(t * 2.2) * 2.4 * s;
+        rot = Math.sin(t * 1.9) * 0.08;
+      } else if (activeMood === "pomo_focus") {
+        bobY = -Math.abs(Math.sin(t * 7.8)) * 3.8 * s;
+        rot = Math.sin(t * 4.5) * 0.05;
       } else if (activeMood === "excited" || activeMood === "charging") {
         bobY = -Math.abs(Math.sin(t * 8.5)) * 3.6 * s;
       } else if (activeMood === "dizzy") {
@@ -291,6 +299,10 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
         ? 0
         : activeMood === "dancing" || activeMood === "celebrate"
         ? Math.sin(t * 8.2) * 0.17
+        : activeMood === "pomo_break"
+        ? Math.sin(t * 3.1) * 0.09
+        : activeMood === "pomo_focus"
+        ? Math.sin(t * 10.5) * 0.15
         : activeMood === "excited" || activeMood === "charging"
         ? Math.sin(t * 12) * 0.14
         : activeMood === "sleepy" || activeMood === "shy" || activeMood === "low_battery" || activeMood === "wifi_off"
@@ -332,9 +344,12 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
       if (activeMood === "low_battery" || activeMood === "panic") {
         leftEarGrad.addColorStop(0, "#EF4444");
         leftEarGrad.addColorStop(1, "#F87171");
-      } else if (activeMood === "charging" || activeMood === "battery_full") {
+      } else if (activeMood === "charging" || activeMood === "battery_full" || activeMood === "pomo_break") {
         leftEarGrad.addColorStop(0, "#10B981");
         leftEarGrad.addColorStop(1, "#4ADE80");
+      } else if (activeMood === "pomo_focus") {
+        leftEarGrad.addColorStop(0, "#38BDF8");
+        leftEarGrad.addColorStop(1, "#FACC15");
       } else {
         leftEarGrad.addColorStop(0, "#2563EB");
         leftEarGrad.addColorStop(0.55, "#38BDF8");
@@ -369,9 +384,12 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
       if (activeMood === "low_battery" || activeMood === "panic") {
         rightEarGrad.addColorStop(0, "#DC2626");
         rightEarGrad.addColorStop(1, "#FB7185");
-      } else if (activeMood === "charging" || activeMood === "battery_full") {
+      } else if (activeMood === "charging" || activeMood === "battery_full" || activeMood === "pomo_break") {
         rightEarGrad.addColorStop(0, "#34D399");
         rightEarGrad.addColorStop(1, "#A3E635");
+      } else if (activeMood === "pomo_focus") {
+        rightEarGrad.addColorStop(0, "#FB923C");
+        rightEarGrad.addColorStop(1, "#FACC15");
       } else {
         rightEarGrad.addColorStop(0, "#FF4D2E");
         rightEarGrad.addColorStop(0.55, "#FB923C");
@@ -435,7 +453,8 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
         activeMood === "love" ||
         activeMood === "shy" ||
         activeMood === "wink" ||
-        activeMood === "celebrate"
+        activeMood === "celebrate" ||
+        activeMood === "pomo_break"
       ) {
         ctx.save();
         ctx.fillStyle =
@@ -453,11 +472,11 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
       const glowColor =
         activeMood === "low_battery" || activeMood === "wifi_off" || activeMood === "panic"
           ? "rgba(248, 113, 113, 0.95)"
-          : activeMood === "charging" || activeMood === "battery_full"
+          : activeMood === "charging" || activeMood === "battery_full" || activeMood === "pomo_break"
           ? "rgba(74, 222, 128, 0.95)"
           : activeMood === "wifi" || activeMood === "notif" || activeMood === "capslock"
           ? "rgba(56, 189, 248, 0.95)"
-          : activeMood === "alert"
+          : activeMood === "alert" || activeMood === "pomo_focus"
           ? "rgba(251, 146, 60, 0.92)"
           : activeMood === "love" || activeMood === "shy"
           ? "rgba(251, 113, 133, 0.9)"
@@ -474,6 +493,10 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
           ? "#FB923C"
           : activeMood === "charging" || activeMood === "battery_full"
           ? "#4ADE80"
+          : activeMood === "pomo_break"
+          ? "#A7F3D0"
+          : activeMood === "pomo_focus"
+          ? "#FDE68A"
           : activeMood === "wifi" || activeMood === "notif" || activeMood === "capslock" || activeMood === "cool"
           ? "#38BDF8"
           : activeMood === "alert"
@@ -705,6 +728,34 @@ export const GraviCanvas: React.FC<GraviCanvasProps> = ({
           ctx.stroke();
           ctx.restore();
         }
+      } else if (activeMood === "pomo_break") {
+        ctx.lineWidth = 3.5 * s;
+        ctx.lineCap = "round";
+        for (const ex of [leftEyeX, rightEyeX]) {
+          ctx.beginPath();
+          ctx.arc(ex, eyeY + 2 * s, 5.4 * s, Math.PI * 1.15, Math.PI * 1.85);
+          ctx.stroke();
+        }
+        // Floating cozy mint sparkles
+        for (let i = 0; i < 2; i++) {
+          const rise = (t * 14 + i * 7) % 14;
+          ctx.globalAlpha = Math.max(0, 1 - rise / 14);
+          ctx.fillStyle = i === 0 ? "#34D399" : "#A7F3D0";
+          const sx = (i === 0 ? 17 : -17) * s + Math.sin(t * 4 + i) * 1.6 * s;
+          const sy = (-4 - rise * 0.7) * s;
+          drawStar(sx, sy, 3.2 * s, 1.3 * s);
+        }
+      } else if (activeMood === "pomo_focus") {
+        const pulse = 1 + Math.sin(t * 9) * 0.1;
+        const eyeW = 7.4 * s;
+        const eyeH = 13.6 * s * blinkScaleY;
+        drawRoundedRect(leftEyeX - eyeW / 2, eyeY - eyeH / 2, eyeW, Math.max(2 * s, eyeH), eyeW / 2);
+        ctx.fill();
+        drawRoundedRect(rightEyeX - eyeW / 2, eyeY - eyeH / 2, eyeW, Math.max(2 * s, eyeH), eyeW / 2);
+        ctx.fill();
+        ctx.fillStyle = "#FACC15";
+        drawStar(-19 * s, -9 * s, 3.6 * s * pulse, 1.4 * s * pulse);
+        drawStar(19 * s, -9 * s, 3.6 * s * pulse, 1.4 * s * pulse);
       } else if (activeMood === "dancing") {
         ctx.lineWidth = 3.4 * s;
         ctx.lineCap = "round";

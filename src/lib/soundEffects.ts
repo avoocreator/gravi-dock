@@ -1,4 +1,11 @@
-export type SoundEffectKind = "pop" | "happy" | "dizzy" | "alert" | "chime";
+export type SoundEffectKind =
+  | "pop"
+  | "happy"
+  | "dizzy"
+  | "alert"
+  | "chime"
+  | "pomo_break"
+  | "pomo_focus";
 
 let audioCtx: AudioContext | null = null;
 
@@ -64,6 +71,50 @@ export function playGraviSound(kind: SoundEffectKind, enabled: boolean, volumePe
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
     osc.start(now);
     osc.stop(now + 0.26);
+  } else if (kind === "pomo_break") {
+    const notes: Array<[number, number]> = [
+      [783.99, 0.0],
+      [659.25, 0.11],
+      [523.25, 0.22],
+      [783.99, 0.34],
+    ];
+    notes.forEach(([freq, offset]) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "triangle";
+      o.frequency.setValueAtTime(freq, now + offset);
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(gainLevel * 0.85, now + offset + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.34);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(now + offset);
+      o.stop(now + offset + 0.36);
+    });
+    osc.disconnect();
+    gain.disconnect();
+  } else if (kind === "pomo_focus") {
+    const notes: Array<[number, number]> = [
+      [523.25, 0.0],
+      [659.25, 0.09],
+      [783.99, 0.18],
+      [1046.5, 0.28],
+    ];
+    notes.forEach(([freq, offset]) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "sine";
+      o.frequency.setValueAtTime(freq, now + offset);
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(gainLevel * 0.9, now + offset + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.28);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(now + offset);
+      o.stop(now + offset + 0.3);
+    });
+    osc.disconnect();
+    gain.disconnect();
   } else {
     osc.type = "sine";
     osc.frequency.setValueAtTime(523.25, now);

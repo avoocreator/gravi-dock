@@ -285,6 +285,7 @@ interface IslandStore {
   togglePomodoro: () => void;
   resetPomodoro: (mode?: "focus" | "break") => void;
   tickPomodoro: () => void;
+  previewPomodoroTransition: () => void;
 
   setChatProvider: (provider: string) => void;
   setChatModel: (model: string) => void;
@@ -644,10 +645,16 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
   },
 
   dismissHud: () => {
-    const { media, settings } = get();
+    const { media, settings, pomoRunning, pomoMode } = get();
     set({
       activeHud: null,
-      mood: media.is_playing && settings.media_dance_enabled ? "dancing" : "idle",
+      mood: pomoRunning
+        ? pomoMode === "focus"
+          ? "focus"
+          : "pomo_break"
+        : media.is_playing && settings.media_dance_enabled
+        ? "dancing"
+        : "idle",
     });
   },
 
@@ -975,14 +982,18 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
       const autoContinue = settings.pomo_auto_continue ?? true;
       const nextCycles = finishedFocus ? pomoCompletedCycles + 1 : pomoCompletedCycles;
 
-      playGraviSound("chime", settings.sound_enabled, settings.sound_volume);
+      playGraviSound(
+        finishedFocus ? "pomo_break" : "pomo_focus",
+        settings.sound_enabled,
+        settings.sound_volume
+      );
       set({
         pomoMode: nextMode,
         pomoRunning: autoContinue,
         pomoEndsAt: autoContinue ? nowMs + nextDurationSecs * 1000 : null,
         pomoSecondsLeft: nextDurationSecs,
         pomoCompletedCycles: nextCycles,
-        mood: finishedFocus ? "celebrate" : "excited",
+        mood: finishedFocus ? "pomo_break" : "pomo_focus",
         ...(settings.hud_enabled
           ? {
               activeHud: {
@@ -995,7 +1006,7 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
                   : finishedFocus
                   ? `Siap istirahat ${breakMins} menit`
                   : `Siap fokus ${focusMins} menit`,
-                mood: finishedFocus ? "celebrate" : "excited",
+                mood: finishedFocus ? "pomo_break" : "pomo_focus",
                 accent: finishedFocus ? "emerald" : "amber",
                 badge: finishedFocus ? "Istirahat" : "Fokus",
               },
@@ -1005,6 +1016,31 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
     } else if (rem !== pomoSecondsLeft) {
       set({ pomoSecondsLeft: rem });
     }
+  },
+
+  previewPomodoroTransition: () => {
+    const { pomoMode, settings } = get();
+    const finishedFocus = pomoMode === "focus";
+    const focusMins = Math.max(1, settings.pomo_focus_mins || 25);
+    const breakMins = Math.max(1, settings.pomo_break_mins || 5);
+    playGraviSound(
+      finishedFocus ? "pomo_break" : "pomo_focus",
+      settings.sound_enabled,
+      settings.sound_volume
+    );
+    set({
+      mood: finishedFocus ? "pomo_break" : "pomo_focus",
+      activeHud: {
+        kind: finishedFocus ? "pomo_break" : "pomo_focus",
+        title: finishedFocus ? "Sesi Fokus Selesai!" : "Istirahat Selesai!",
+        subtitle: finishedFocus
+          ? `Waktunya rehat ${breakMins} menit`
+          : `Saatnya fokus lagi ${focusMins} menit`,
+        mood: finishedFocus ? "pomo_break" : "pomo_focus",
+        accent: finishedFocus ? "emerald" : "amber",
+        badge: finishedFocus ? "Istirahat" : "Fokus",
+      },
+    });
   },
 
   setChatProvider: (chatProvider) => {

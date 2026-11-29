@@ -8,6 +8,7 @@ import {
   Trash2,
   AlarmClock,
   CheckCircle2,
+  Sparkles,
 } from "lucide-react";
 import { useIslandStore } from "../../store/useIslandStore";
 
@@ -21,6 +22,7 @@ export const PomodoroPill: React.FC = () => {
     focusHabits,
     togglePomodoro,
     resetPomodoro,
+    previewPomodoroTransition,
     addFocusHabit,
     toggleFocusHabit,
     removeFocusHabit,
@@ -65,6 +67,15 @@ export const PomodoroPill: React.FC = () => {
               className="text-[9px] px-1.5 py-0.2 rounded bg-white/[0.06] hover:bg-white/15 text-zinc-300 transition"
             >
               Ganti {pomoMode === "focus" ? "Istirahat" : "Fokus"}
+            </button>
+            <button
+              type="button"
+              onClick={previewPomodoroTransition}
+              className="text-[9px] px-1.5 py-0.2 rounded bg-white/[0.06] hover:bg-white/15 text-zinc-300 transition flex items-center gap-0.5"
+              title="Uji ekspresi & notifikasi ganti sesi Gravi"
+            >
+              <Sparkles className="w-2.5 h-2.5 text-amber-300" />
+              Tes Notif
             </button>
           </div>
           <div className="text-2xl font-mono font-semibold tracking-tight text-white tabular-nums mt-0.5">

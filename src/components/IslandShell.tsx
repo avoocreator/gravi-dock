@@ -24,6 +24,8 @@ import {
   Sparkles,
   Play,
   Pause,
+  Coffee,
+  Flame,
 } from "lucide-react";
 import { useIslandStore } from "../store/useIslandStore";
 import { isTauriRuntime, tauriApi } from "../lib/tauriBridge";
@@ -77,6 +79,10 @@ function hudIcon(kind: string): React.ReactNode {
       return <WifiOff className="w-3.5 h-3.5 text-rose-400" />;
     case "habit_alarm":
       return <AlarmClock className="w-3.5 h-3.5 text-rose-400" />;
+    case "pomo_break":
+      return <Coffee className="w-3.5 h-3.5 text-emerald-300" />;
+    case "pomo_focus":
+      return <Flame className="w-3.5 h-3.5 text-amber-300" />;
     default:
       return <Sparkles className="w-3.5 h-3.5 text-emerald-300" />;
   }
@@ -208,7 +214,10 @@ export const IslandShell: React.FC = () => {
       hudAutoDismissRef.current = null;
     }
     if (!activeHud || isHoveringPopup) return;
-    const dur = Math.max(1800, settings.hud_duration_ms || 3500);
+    const isPomoHud = activeHud.kind === "pomo_break" || activeHud.kind === "pomo_focus";
+    const dur = isPomoHud
+      ? Math.max(4800, settings.hud_duration_ms || 3500)
+      : Math.max(1800, settings.hud_duration_ms || 3500);
     hudAutoDismissRef.current = setTimeout(() => {
       dismissHud();
     }, dur);
@@ -534,10 +543,16 @@ export const IslandShell: React.FC = () => {
   }
 
   const isExpanded = mode === "expanded";
+  const isPomoHud =
+    showHudPopup &&
+    activeHud !== null &&
+    (activeHud.kind === "pomo_break" || activeHud.kind === "pomo_focus");
   const targetWidth = isExpanded
     ? 500
     : showNotifPopup
     ? 376
+    : isPomoHud
+    ? 352
     : showHudPopup
     ? 330
     : compactSize.w;
@@ -545,6 +560,8 @@ export const IslandShell: React.FC = () => {
     ? expandedHeight
     : showNotifPopup
     ? notifHeight
+    : isPomoHud
+    ? 66
     : showHudPopup
     ? 58
     : compactSize.h;
@@ -704,15 +721,34 @@ export const IslandShell: React.FC = () => {
         <div
           onClick={(e) => {
             e.stopPropagation();
-            if (activeHud.app_name) {
+            if (activeHud.kind === "pomo_break" || activeHud.kind === "pomo_focus") {
+              setActiveTab("pomodoro");
+              setMode("expanded");
+            } else if (activeHud.app_name) {
               void tauriApi.focusAiWindow(activeHud.app_name);
             }
             dismissHud();
           }}
-          className="w-[330px] h-[58px] px-3.5 flex items-center justify-between gap-2.5 tab-reveal"
+          className={`relative px-3.5 flex items-center justify-between gap-2.5 tab-reveal ${
+            isPomoHud ? "w-[352px] h-[66px]" : "w-[330px] h-[58px]"
+          }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <GraviCanvas size={36} mood={(activeHud.mood as GraviMood) || "idle"} onMoodChange={setMood} />
+            <div
+              className={`rounded-2xl flex items-center justify-center shrink-0 transition-transform ${
+                isPomoHud
+                  ? activeHud.kind === "pomo_break"
+                    ? "bg-emerald-500/15 border border-emerald-400/30 p-0.5 shadow-[0_0_16px_rgba(52,211,153,0.22)]"
+                    : "bg-amber-500/15 border border-amber-400/30 p-0.5 shadow-[0_0_16px_rgba(251,146,60,0.22)]"
+                  : ""
+              }`}
+            >
+              <GraviCanvas
+                size={isPomoHud ? 42 : 36}
+                mood={(activeHud.mood as GraviMood) || "idle"}
+                onMoodChange={setMood}
+              />
+            </div>
             <div className="min-w-0">
               <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
                 {hudIcon(activeHud.kind)}
@@ -837,7 +873,9 @@ export const IslandShell: React.FC = () => {
                   </div>
                   <div className="text-[11px] text-zinc-400 tabular-nums">
                     {runningSessions.length} sesi AI berjalan
-                    {pomoRunning ? ` · Fokus ${pomoLabel}` : ""}
+                    {pomoRunning
+                      ? ` · ${pomoMode === "focus" ? "Fokus" : "Istirahat"} ${pomoLabel}`
+                      : ""}
                   </div>
                 </div>
               </div>
@@ -874,6 +912,39 @@ export const IslandShell: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {activeHud && (activeHud.kind === "pomo_break" || activeHud.kind === "pomo_focus") && (
+              <div
+                className={`rounded-2xl border px-3 py-2 flex items-center justify-between gap-2.5 tab-reveal ${
+                  activeHud.kind === "pomo_break"
+                    ? "bg-emerald-500/15 border-emerald-400/30"
+                    : "bg-amber-500/15 border-amber-400/30"
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <GraviCanvas
+                    size={34}
+                    mood={(activeHud.mood as GraviMood) || "idle"}
+                    onMoodChange={setMood}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white flex items-center gap-1.5 truncate">
+                      {hudIcon(activeHud.kind)}
+                      <span className="truncate">{activeHud.title}</span>
+                    </div>
+                    <div className="text-[10.5px] text-zinc-300 truncate">{activeHud.subtitle}</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={dismissHud}
+                  className="p-1 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white transition shrink-0"
+                  title="Tutup info sesi"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {activeReminder && (
               <div className="rounded-xl bg-amber-500/15 border border-amber-400/30 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
