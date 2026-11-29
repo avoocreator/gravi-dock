@@ -822,7 +822,7 @@ export const IslandShell: React.FC = () => {
             </div>
           </div>
 
-          {activeNotif.is_messaging && (
+          {(activeNotif.can_reply ?? activeNotif.is_messaging) && (
             <form onSubmit={handleSendQuickReply} className="flex items-center gap-1.5 pt-0.5">
               <input
                 value={replyText}

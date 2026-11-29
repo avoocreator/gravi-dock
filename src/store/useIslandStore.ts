@@ -673,6 +673,7 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
           ...activeNotif,
           title: item.title,
           body: item.body || activeNotif.body,
+          can_reply: item.can_reply ?? activeNotif.can_reply,
           timestamp: nowTs,
           count: activeNotif.count + 1,
         },
@@ -690,6 +691,7 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
           ...nextQ[existingIdx],
           title: item.title,
           body: item.body || nextQ[existingIdx].body,
+          can_reply: item.can_reply ?? nextQ[existingIdx].can_reply,
           timestamp: nowTs,
           count: nextQ[existingIdx].count + 1,
         };

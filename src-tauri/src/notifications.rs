@@ -10,31 +10,74 @@ pub struct OsNotificationItem {
     pub title: String,
     pub body: String,
     pub is_messaging: bool,
+    pub can_reply: bool,
     pub timestamp: i64,
 }
 
-const KNOWN_MESSAGING_APPS: &[(&str, &str)] = &[
+const DESKTOP_MESSAGING_APPS: &[(&str, &str)] = &[
     ("whatsapp", "WhatsApp"),
     ("telegram", "Telegram"),
     ("discord", "Discord"),
-    ("line", "LINE"),
+    ("slack", "Slack"),
     ("messenger", "Messenger"),
     ("instagram", "Instagram"),
-    ("slack", "Slack"),
-    ("teams", "Teams"),
+    ("microsoft teams", "Teams"),
+    ("msteams", "Teams"),
+    ("ms-teams", "Teams"),
     ("signal", "Signal"),
-    ("viber", "Viber"),
     ("wechat", "WeChat"),
-    ("kakao", "KakaoTalk"),
-    ("skype", "Skype"),
-    ("element", "Element"),
+    ("weixin", "WeChat"),
+    ("viber", "Viber"),
+    ("kakaotalk", "KakaoTalk"),
     ("beeper", "Beeper"),
-    ("phone link", "Phone Link"),
-    ("messages", "Messages"),
-    ("twitter", "X"),
-    ("facebook", "Facebook"),
-    ("snapchat", "Snapchat"),
+    ("skype", "Skype"),
+    ("line", "LINE"),
 ];
+
+const BROWSER_MESSAGING_ORIGINS: &[(&str, &str)] = &[
+    ("web.whatsapp.com", "WhatsApp"),
+    ("web.telegram.org", "Telegram"),
+    ("discord.com", "Discord"),
+    ("app.slack.com", "Slack"),
+    ("messenger.com", "Messenger"),
+    ("instagram.com", "Instagram"),
+    ("teams.microsoft.com", "Teams"),
+    ("teams.live.com", "Teams"),
+];
+
+const BROWSER_WORD_MARKERS: &[(&str, &str)] = &[
+    ("whatsapp", "WhatsApp"),
+    ("telegram", "Telegram"),
+    ("discord", "Discord"),
+    ("messenger", "Messenger"),
+];
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let h = haystack.to_lowercase();
+    let w = word.to_lowercase();
+    let mut start = 0;
+    while let Some(pos) = h[start..].find(&w) {
+        let abs = start + pos;
+        let end = abs + w.len();
+        let prev_ok = abs == 0
+            || !h[..abs]
+                .chars()
+                .next_back()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false);
+        let next_ok = end >= h.len()
+            || !h[end..]
+                .chars()
+                .next()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false);
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = abs + w.len().max(1);
+    }
+    false
+}
 
 fn is_excluded_system_app(app_name: &str) -> bool {
     let low = app_name.to_lowercase();
@@ -63,6 +106,13 @@ fn is_excluded_system_app(app_name: &str) -> bool {
         "power",
         "usb",
         "clipboard",
+        "xbox",
+        "github",
+        "visual studio",
+        "vscode",
+        "mail",
+        "outlook",
+        "gmail",
     ]
     .iter()
     .any(|b| low.contains(b))
@@ -75,44 +125,100 @@ fn is_browser_app(app_name: &str) -> bool {
         .any(|b| low.contains(b))
 }
 
-fn classify_notification(app_name: &str, title: &str, body: &str) -> (bool, String) {
-    if is_excluded_system_app(app_name) {
-        return (false, app_name.to_string());
+fn is_non_replyable_meta_message(display_app: &str, title: &str, body: &str) -> bool {
+    let t = title.trim().to_lowercase();
+    let b = body.trim().to_lowercase();
+    let app_low = display_app.trim().to_lowercase();
+
+    if b.is_empty() {
+        return true;
     }
 
-    let app_low = app_name.to_lowercase();
-    for (needle, pretty) in KNOWN_MESSAGING_APPS {
-        if app_low.contains(needle) {
-            return (true, (*pretty).to_string());
+    let meta_phrases = [
+        "checking for new messages",
+        "memeriksa pesan baru",
+        "syncing messages",
+        "menyingkronkan pesan",
+        "menyinkronkan pesan",
+        "end-to-end encrypted",
+        "enkripsi ujung-ke-ujung",
+        "backup in progress",
+        "cadangan sedang",
+        "missed voice call",
+        "missed video call",
+        "missed call",
+        "panggilan tak terjawab",
+        "panggilan suara tak terjawab",
+        "panggilan video tak terjawab",
+        "incoming voice call",
+        "incoming video call",
+        "panggilan masuk",
+        "ongoing call",
+        "call ended",
+        "panggilan berakhir",
+        "update available",
+        "pembaruan tersedia",
+        "logged in on",
+        "signed in",
+    ];
+    if meta_phrases.iter().any(|p| b.contains(p) || t.contains(p)) {
+        return true;
+    }
+
+    // Grouped multi-chat summaries (e.g. title="WhatsApp", body="4 messages from 2 chats")
+    if (t == app_low || t.is_empty())
+        && (b.contains("messages from") || b.contains("pesan dari"))
+    {
+        return true;
+    }
+
+    false
+}
+
+fn classify_notification(
+    app_name: &str,
+    aumid: &str,
+    title: &str,
+    body: &str,
+) -> (bool, bool, String) {
+    if is_excluded_system_app(app_name) {
+        return (false, false, app_name.to_string());
+    }
+
+    let app_low = app_name.trim().to_lowercase();
+    let aumid_low = aumid.trim().to_lowercase();
+
+    for (needle, pretty) in DESKTOP_MESSAGING_APPS {
+        let matched = if needle.len() <= 4 {
+            contains_word(&app_low, needle) || contains_word(&aumid_low, needle)
+        } else {
+            app_low.contains(needle) || aumid_low.contains(needle)
+        };
+        if matched {
+            let can_reply = !is_non_replyable_meta_message(pretty, title, body);
+            return (true, can_reply, (*pretty).to_string());
         }
     }
 
-    // Browser push
+    // Browser push notifications: match only explicit chat web domains or exact service names in title/body
     if is_browser_app(app_name) {
         let combined = format!("{} {}", title, body).to_lowercase();
-        for (needle, pretty) in KNOWN_MESSAGING_APPS {
-            if combined.contains(needle) {
-                return (true, (*pretty).to_string());
+        for (origin, pretty) in BROWSER_MESSAGING_ORIGINS {
+            if combined.contains(origin) {
+                let can_reply = !is_non_replyable_meta_message(pretty, title, body);
+                return (true, can_reply, (*pretty).to_string());
             }
         }
-        if combined.contains("web.whatsapp.com") {
-            return (true, "WhatsApp".to_string());
-        }
-        if combined.contains("web.telegram.org") {
-            return (true, "Telegram".to_string());
-        }
-        if combined.contains("discord.com") {
-            return (true, "Discord".to_string());
-        }
-        if combined.contains("instagram.com") {
-            return (true, "Instagram".to_string());
-        }
-        if combined.contains("messenger.com") {
-            return (true, "Messenger".to_string());
+        let title_low = title.to_lowercase();
+        for (word, pretty) in BROWSER_WORD_MARKERS {
+            if contains_word(&title_low, word) || contains_word(&body.to_lowercase(), word) {
+                let can_reply = !is_non_replyable_meta_message(pretty, title, body);
+                return (true, can_reply, (*pretty).to_string());
+            }
         }
     }
 
-    (false, app_name.to_string())
+    (false, false, app_name.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -151,12 +257,18 @@ fn poll_windows_notifications() -> Vec<OsNotificationItem> {
     for i in 0..count {
         let Ok(n) = list.GetAt(i) else { continue };
         let id = n.Id().unwrap_or(i).to_string();
-        let raw_app_name = n
-            .AppInfo()
-            .and_then(|a| a.DisplayInfo())
-            .and_then(|d| d.DisplayName())
+        let app_info = n.AppInfo().ok();
+        let raw_app_name = app_info
+            .as_ref()
+            .and_then(|a| a.DisplayInfo().ok())
+            .and_then(|d| d.DisplayName().ok())
             .map(|s| s.to_string())
-            .unwrap_or_else(|_| "Windows".to_string());
+            .unwrap_or_else(|| "Windows".to_string());
+        let raw_aumid = app_info
+            .as_ref()
+            .and_then(|a| a.AppUserModelId().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
 
         let mut lines = Vec::new();
         if let Ok(inner) = n.Notification() {
@@ -186,7 +298,8 @@ fn poll_windows_notifications() -> Vec<OsNotificationItem> {
             String::new()
         };
 
-        let (is_messaging, display_app) = classify_notification(&raw_app_name, &title, &body);
+        let (is_messaging, can_reply, display_app) =
+            classify_notification(&raw_app_name, &raw_aumid, &title, &body);
 
         out.push(OsNotificationItem {
             id,
@@ -194,6 +307,7 @@ fn poll_windows_notifications() -> Vec<OsNotificationItem> {
             title,
             body,
             is_messaging,
+            can_reply,
             timestamp: chrono::Utc::now().timestamp_millis(),
         });
     }
@@ -521,7 +635,82 @@ pub fn trigger_test_notification(app: AppHandle) {
             title: "Budi Santoso".into(),
             body: "Halo! Jadi lanjut meeting jam 8 malam ini?".into(),
             is_messaging: true,
+            can_reply: true,
             timestamp: chrono::Utc::now().timestamp_millis(),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_notification;
+
+    #[test]
+    fn real_chat_messages_are_replyable() {
+        let (msg, reply, app) = classify_notification(
+            "WhatsApp",
+            "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+            "Budi Santoso",
+            "Halo, jadi meeting jam 8?",
+        );
+        assert!(msg);
+        assert!(reply);
+        assert_eq!(app, "WhatsApp");
+
+        let (msg2, reply2, app2) = classify_notification(
+            "Mozilla Firefox",
+            "",
+            "web.whatsapp.com - Siti",
+            "Sudah dikirim ya",
+        );
+        assert!(msg2);
+        assert!(reply2);
+        assert_eq!(app2, "WhatsApp");
+    }
+
+    #[test]
+    fn non_chat_words_in_browser_or_apps_do_not_trigger_reply() {
+        let (msg1, reply1, _) = classify_notification(
+            "Firefox",
+            "",
+            "Next.js Release Notes",
+            "Check the command line timeline and X features online",
+        );
+        assert!(!msg1);
+        assert!(!reply1);
+
+        let (msg2, reply2, _) = classify_notification(
+            "Xbox",
+            "",
+            "Achievement unlocked",
+            "100G earned",
+        );
+        assert!(!msg2);
+        assert!(!reply2);
+    }
+
+    #[test]
+    fn whatsapp_meta_or_call_notifications_hide_reply_box() {
+        let (msg1, reply1, _) = classify_notification(
+            "WhatsApp",
+            "",
+            "WhatsApp",
+            "Checking for new messages",
+        );
+        assert!(msg1);
+        assert!(!reply1);
+
+        let (msg2, reply2, _) = classify_notification(
+            "WhatsApp",
+            "",
+            "Budi Santoso",
+            "Panggilan suara tak terjawab",
+        );
+        assert!(msg2);
+        assert!(!reply2);
+
+        let (msg3, reply3, _) = classify_notification("Discord", "", "Discord", "");
+        assert!(msg3);
+        assert!(!reply3);
+    }
 }

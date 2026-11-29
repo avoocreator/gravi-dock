@@ -81,6 +81,7 @@ export interface OsNotificationItem {
   title: string;
   body: string;
   is_messaging: boolean;
+  can_reply?: boolean;
   timestamp: number;
 }
 
