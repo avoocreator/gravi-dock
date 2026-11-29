@@ -67,6 +67,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   max_drop_file_kb: 256,
   pomo_focus_mins: 25,
   pomo_break_mins: 5,
+  pomo_auto_continue: true,
   media_sync_enabled: true,
   media_dance_enabled: true,
   shortcut_toggle_island: "Alt+Space",
@@ -215,6 +216,8 @@ interface IslandStore {
   pomoMode: "focus" | "break";
   pomoRunning: boolean;
   pomoSecondsLeft: number;
+  pomoEndsAt: number | null;
+  pomoCompletedCycles: number;
 
   // Chat
   chatProvider: string;
@@ -365,6 +368,8 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
   pomoMode: "focus",
   pomoRunning: false,
   pomoSecondsLeft: 25 * 60,
+  pomoEndsAt: null,
+  pomoCompletedCycles: 0,
 
   chatProvider: "ollama",
   chatModel: "llama3.2",
@@ -915,13 +920,27 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
   },
 
   togglePomodoro: () => {
-    const { settings, pomoRunning } = get();
-    const nextRunning = !pomoRunning;
+    const { settings, pomoRunning, pomoEndsAt, pomoSecondsLeft, pomoMode } = get();
     playGraviSound("pop", settings.sound_enabled, settings.sound_volume);
-    set({
-      pomoRunning: nextRunning,
-      mood: nextRunning ? "focus" : "idle",
-    });
+    if (pomoRunning) {
+      const rem = pomoEndsAt
+        ? Math.max(1, Math.ceil((pomoEndsAt - Date.now()) / 1000))
+        : pomoSecondsLeft;
+      set({
+        pomoRunning: false,
+        pomoEndsAt: null,
+        pomoSecondsLeft: rem,
+        mood: "idle",
+      });
+    } else {
+      const secs = Math.max(1, pomoSecondsLeft);
+      set({
+        pomoRunning: true,
+        pomoEndsAt: Date.now() + secs * 1000,
+        pomoSecondsLeft: secs,
+        mood: pomoMode === "focus" ? "focus" : "happy",
+      });
+    }
   },
 
   resetPomodoro: (mode) => {
@@ -932,27 +951,59 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
     set({
       pomoMode: target,
       pomoRunning: false,
+      pomoEndsAt: null,
       pomoSecondsLeft: (target === "focus" ? focusMins : breakMins) * 60,
       mood: "idle",
     });
   },
 
   tickPomodoro: () => {
-    const { pomoRunning, pomoSecondsLeft, pomoMode, settings } = get();
+    const { pomoRunning, pomoEndsAt, pomoSecondsLeft, pomoMode, pomoCompletedCycles, settings } = get();
     if (!pomoRunning) return;
-    if (pomoSecondsLeft <= 1) {
-      const nextMode = pomoMode === "focus" ? "break" : "focus";
+    const nowMs = Date.now();
+    const rem =
+      pomoEndsAt !== null
+        ? Math.max(0, Math.ceil((pomoEndsAt - nowMs) / 1000))
+        : Math.max(0, pomoSecondsLeft - 1);
+
+    if (rem <= 0) {
+      const finishedFocus = pomoMode === "focus";
+      const nextMode: "focus" | "break" = finishedFocus ? "break" : "focus";
       const focusMins = Math.max(1, settings.pomo_focus_mins || 25);
       const breakMins = Math.max(1, settings.pomo_break_mins || 5);
+      const nextDurationSecs = (nextMode === "focus" ? focusMins : breakMins) * 60;
+      const autoContinue = settings.pomo_auto_continue ?? true;
+      const nextCycles = finishedFocus ? pomoCompletedCycles + 1 : pomoCompletedCycles;
+
       playGraviSound("chime", settings.sound_enabled, settings.sound_volume);
       set({
         pomoMode: nextMode,
-        pomoRunning: false,
-        pomoSecondsLeft: (nextMode === "focus" ? focusMins : breakMins) * 60,
-        mood: "excited",
+        pomoRunning: autoContinue,
+        pomoEndsAt: autoContinue ? nowMs + nextDurationSecs * 1000 : null,
+        pomoSecondsLeft: nextDurationSecs,
+        pomoCompletedCycles: nextCycles,
+        mood: finishedFocus ? "celebrate" : "excited",
+        ...(settings.hud_enabled
+          ? {
+              activeHud: {
+                kind: finishedFocus ? "pomo_break" : "pomo_focus",
+                title: finishedFocus ? "Sesi Fokus Selesai!" : "Istirahat Selesai!",
+                subtitle: autoContinue
+                  ? finishedFocus
+                    ? `Mulai istirahat ${breakMins} menit`
+                    : `Mulai sesi fokus ${focusMins} menit`
+                  : finishedFocus
+                  ? `Siap istirahat ${breakMins} menit`
+                  : `Siap fokus ${focusMins} menit`,
+                mood: finishedFocus ? "celebrate" : "excited",
+                accent: finishedFocus ? "emerald" : "amber",
+                badge: finishedFocus ? "Istirahat" : "Fokus",
+              },
+            }
+          : {}),
       });
-    } else {
-      set({ pomoSecondsLeft: pomoSecondsLeft - 1 });
+    } else if (rem !== pomoSecondsLeft) {
+      set({ pomoSecondsLeft: rem });
     }
   },
 
@@ -1115,20 +1166,28 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
 
   applySettings: (next) => {
     const merged: AppSettings = { ...DEFAULT_SETTINGS, ...next };
-    set((s) => ({
-      settings: merged,
-      githubRange:
-        merged.github_default_range !== s.settings.github_default_range
-          ? merged.github_default_range
-          : s.githubRange,
-      chatProvider: merged.chat_default_provider,
-      chatModel: merged.chat_default_model,
-      calendarAiProvider: merged.calendar_ai_provider || s.calendarAiProvider,
-      calendarAiModel: merged.calendar_ai_model || s.calendarAiModel,
-      pomoSecondsLeft: s.pomoRunning
-        ? s.pomoSecondsLeft
-        : (s.pomoMode === "focus" ? merged.pomo_focus_mins : merged.pomo_break_mins) * 60,
-    }));
+    set((s) => {
+      const prevFullSecs =
+        (s.pomoMode === "focus" ? s.settings.pomo_focus_mins : s.settings.pomo_break_mins) * 60;
+      const nextFullSecs =
+        (s.pomoMode === "focus" ? merged.pomo_focus_mins : merged.pomo_break_mins) * 60;
+      const durationChanged = prevFullSecs !== nextFullSecs;
+      const shouldUpdatePomo =
+        !s.pomoRunning && (durationChanged || s.pomoSecondsLeft === prevFullSecs);
+
+      return {
+        settings: merged,
+        githubRange:
+          merged.github_default_range !== s.settings.github_default_range
+            ? merged.github_default_range
+            : s.githubRange,
+        chatProvider: merged.chat_default_provider,
+        chatModel: merged.chat_default_model,
+        calendarAiProvider: merged.calendar_ai_provider || s.calendarAiProvider,
+        calendarAiModel: merged.calendar_ai_model || s.calendarAiModel,
+        pomoSecondsLeft: shouldUpdatePomo ? nextFullSecs : s.pomoSecondsLeft,
+      };
+    });
   },
 
   updateSettings: async (partial) => {

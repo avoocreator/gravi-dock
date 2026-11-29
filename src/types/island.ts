@@ -235,6 +235,7 @@ export interface AppSettings {
 
   pomo_focus_mins: number;
   pomo_break_mins: number;
+  pomo_auto_continue: boolean;
   media_sync_enabled: boolean;
   media_dance_enabled: boolean;
   shortcut_toggle_island: string;

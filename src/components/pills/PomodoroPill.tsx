@@ -16,6 +16,7 @@ export const PomodoroPill: React.FC = () => {
     pomoMode,
     pomoRunning,
     pomoSecondsLeft,
+    pomoCompletedCycles,
     settings,
     focusHabits,
     togglePomodoro,
@@ -30,6 +31,7 @@ export const PomodoroPill: React.FC = () => {
 
   const focusMins = Math.max(1, settings.pomo_focus_mins || 25);
   const breakMins = Math.max(1, settings.pomo_break_mins || 5);
+  const autoContinue = settings.pomo_auto_continue ?? true;
   const total = pomoMode === "focus" ? focusMins * 60 : breakMins * 60;
   const progress = Math.min(1, Math.max(0, 1 - pomoSecondsLeft / total));
   const mins = String(Math.floor(pomoSecondsLeft / 60)).padStart(2, "0");
@@ -53,8 +55,8 @@ export const PomodoroPill: React.FC = () => {
     <div className="space-y-2.5">
       {/* Timer */}
       <div className="macos-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[10px] uppercase tracking-wider text-zinc-400">
               {pomoMode === "focus" ? `Deep Work · ${focusMins}m` : `Istirahat · ${breakMins}m`}
             </span>
@@ -67,6 +69,25 @@ export const PomodoroPill: React.FC = () => {
           </div>
           <div className="text-2xl font-mono font-semibold tracking-tight text-white tabular-nums mt-0.5">
             {mins}:{secs}
+          </div>
+          <div className="flex items-center gap-2 mt-1">
+            <button
+              type="button"
+              onClick={() => void updateSettings({ pomo_auto_continue: !autoContinue })}
+              className={`text-[9.5px] px-1.5 py-0.5 rounded-md border transition ${
+                autoContinue
+                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/30"
+                  : "bg-white/[0.04] text-zinc-400 border-white/10 hover:text-zinc-200"
+              }`}
+              title="Otomatis lanjut ke sesi istirahat atau fokus berikutnya saat timer habis"
+            >
+              {autoContinue ? "● Auto-lanjut" : "○ Jeda tiap sesi"}
+            </button>
+            {pomoCompletedCycles > 0 && (
+              <span className="text-[9.5px] text-zinc-400 tabular-nums">
+                {pomoCompletedCycles} sesi selesai
+              </span>
+            )}
           </div>
         </div>
 

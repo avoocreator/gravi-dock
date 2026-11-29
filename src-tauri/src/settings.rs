@@ -50,6 +50,7 @@ pub struct AppSettings {
     // Utilities
     pub pomo_focus_mins: u16,
     pub pomo_break_mins: u16,
+    pub pomo_auto_continue: bool,
     pub media_sync_enabled: bool,
     pub media_dance_enabled: bool,
     pub shortcut_toggle_island: String,
@@ -120,6 +121,7 @@ impl Default for AppSettings {
 
             pomo_focus_mins: 25,
             pomo_break_mins: 5,
+            pomo_auto_continue: true,
             media_sync_enabled: true,
             media_dance_enabled: true,
             shortcut_toggle_island: "Alt+Space".into(),

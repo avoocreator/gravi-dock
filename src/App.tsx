@@ -71,11 +71,16 @@ export default function App() {
 
   useEffect(() => {
     if (isSettingsWindow) return;
-    const id = setInterval(() => {
+    const pomoId = setInterval(() => {
       tickPomodoro();
+    }, 500);
+    const mediaId = setInterval(() => {
       tickMediaProgress();
     }, 1000);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(pomoId);
+      clearInterval(mediaId);
+    };
   }, [tickPomodoro, tickMediaProgress, isSettingsWindow]);
 
   // Global shortcuts
