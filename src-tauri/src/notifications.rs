@@ -357,6 +357,31 @@ pub async fn start_notification_watcher(app: AppHandle) {
     }
 }
 
+fn extract_sender_candidates(raw_sender: &str) -> Vec<String> {
+    let trimmed = raw_sender.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // Group notifications often look like "Group Name: Sender Name" or "Sender @ Group"
+    if let Some((left, _right)) = trimmed.split_once(':') {
+        let l = left.trim();
+        if l.len() >= 2 {
+            out.push(l.to_string());
+        }
+    }
+    if let Some((left, _right)) = trimmed.split_once('@') {
+        let l = left.trim();
+        if l.len() >= 2 {
+            out.push(l.to_string());
+        }
+    }
+    if !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+        out.push(trimmed.to_string());
+    }
+    out
+}
+
 #[tauri::command]
 pub async fn reply_os_notification(
     app_name: String,
@@ -371,21 +396,21 @@ pub async fn reply_os_notification(
     #[cfg(target_os = "windows")]
     {
         let app_clone = app_name.clone();
-        let sender_clone = sender_title.unwrap_or_default();
+        let sender_raw = sender_title.unwrap_or_default();
+        let sender_candidates = extract_sender_candidates(&sender_raw);
+        let sender_primary = sender_candidates.first().cloned().unwrap_or_default();
         let txt_clone = text.clone();
         let outcome = tokio::task::spawn_blocking(move || -> Result<String, String> {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-            let safe_app = app_clone.replace('\'', "''");
-            let safe_sender = sender_clone.replace('\'', "''");
-            let safe_txt = txt_clone.replace('\'', "''");
-
-            // Reply automation
-            let ps = format!(
-                r#"
+            let ps = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-Set-Clipboard -Value '{txt}'
+$appQuery = [string]$env:GRAVI_APP
+$senderQuery = [string]$env:GRAVI_SENDER
+$replyMsg = [string]$env:GRAVI_REPLY_TEXT
+Set-Clipboard -Value $replyMsg
+
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @"
@@ -393,129 +418,217 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-public class ChatWindowFinder {{
+public class ChatWindowFinder {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-    private static readonly string[] Browsers = new[] {{ "chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "arc" }};
-    private static readonly string[] Blocked = new[] {{ "winword", "excel", "powerpnt", "code", "notepad", "notepad++", "gravi" }};
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
 
-    public static string GetTitle(IntPtr hWnd) {{
+    private static readonly string[] Browsers = new[] { "chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "arc" };
+    private static readonly string[] Blocked = new[] { "winword", "excel", "powerpnt", "code", "notepad", "notepad++", "gravi" };
+
+    public static string GetTitle(IntPtr hWnd) {
         var sb = new StringBuilder(256);
         GetWindowText(hWnd, sb, 256);
         return sb.ToString();
-    }}
+    }
 
-    public static void FocusHwnd(IntPtr hWnd) {{
+    public static string GetProc(IntPtr hWnd) {
+        uint pid = 0;
+        GetWindowThreadProcessId(hWnd, out pid);
+        try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { return ""; }
+    }
+
+    public static bool IsBrowserProc(string proc) {
+        foreach (var br in Browsers) if (proc == br) return true;
+        return false;
+    }
+
+    public static void FocusHwnd(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
         uint dummy;
         uint targetThread = GetWindowThreadProcessId(hWnd, out dummy);
         uint curThread = GetCurrentThreadId();
         AttachThreadInput(curThread, targetThread, true);
-        ShowWindow(hWnd, 9);
+        if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
         SetForegroundWindow(hWnd);
         AttachThreadInput(curThread, targetThread, false);
-    }}
+    }
 
-    public static IntPtr FindDesktopOrPwa(string query) {{
+    public static void ClickPoint(int x, int y) {
+        SetCursorPos(x, y);
+        System.Threading.Thread.Sleep(40);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(25);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+
+    public static IntPtr FindDesktopOrPwa(string appQ, string senderQ) {
         IntPtr found = IntPtr.Zero;
-        string q = query.ToLowerInvariant().Trim();
-        if (string.IsNullOrEmpty(q)) return IntPtr.Zero;
-        EnumWindows((hWnd, lParam) => {{
+        string aq = (appQ ?? "").ToLowerInvariant().Trim();
+        string sq = (senderQ ?? "").ToLowerInvariant().Trim();
+        if (string.IsNullOrEmpty(aq)) return IntPtr.Zero;
+        EnumWindows((hWnd, lParam) => {
             if (!IsWindowVisible(hWnd)) return true;
-            uint pid = 0;
-            GetWindowThreadProcessId(hWnd, out pid);
-            string proc = "";
-            try {{ proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }} catch {{}}
+            string proc = GetProc(hWnd);
             foreach (var b in Blocked) if (proc == b) return true;
             string title = GetTitle(hWnd).ToLowerInvariant();
+            if (string.IsNullOrEmpty(title)) return true;
             if (title.Contains("google docs") || title.Contains("google sheets") || title.Contains("google slides")) return true;
-            bool isBrowser = false;
-            foreach (var br in Browsers) if (proc == br) isBrowser = true;
-            if (!isBrowser && (proc.Contains(q) || title.Contains(q))) {{
+            bool isBrowser = IsBrowserProc(proc);
+            if (!isBrowser && (proc.Contains(aq) || title.Contains(aq) || (!string.IsNullOrEmpty(sq) && title.Contains(sq) && proc == "applicationframehost"))) {
                 found = hWnd;
                 return false;
-            }}
-            if (isBrowser && title.Contains(q)) {{
+            }
+            if (isBrowser && (title.Contains(aq) || (!string.IsNullOrEmpty(sq) && title.Contains(sq)))) {
                 found = hWnd;
                 return false;
-            }}
+            }
             return true;
-        }}, IntPtr.Zero);
+        }, IntPtr.Zero);
         return found;
-    }}
+    }
 
-    public static IntPtr[] ListBrowserWindows() {{
+    public static IntPtr[] ListBrowserWindows() {
         var list = new List<IntPtr>();
-        EnumWindows((hWnd, lParam) => {{
+        EnumWindows((hWnd, lParam) => {
             if (!IsWindowVisible(hWnd)) return true;
-            uint pid = 0;
-            GetWindowThreadProcessId(hWnd, out pid);
-            string proc = "";
-            try {{ proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }} catch {{}}
-            foreach (var br in Browsers) {{
-                if (proc == br) {{ list.Add(hWnd); break; }}
-            }}
+            if (IsBrowserProc(GetProc(hWnd))) list.Add(hWnd);
             return true;
-        }}, IntPtr.Zero);
+        }, IntPtr.Zero);
         return list.ToArray();
-    }}
-}}
+    }
+}
 "@
 
-$appQuery = '{app}'
-$senderQuery = '{sender}'
-$targetHwnd = [ChatWindowFinder]::FindDesktopOrPwa($appQuery)
+$aqLow = $appQuery.ToLowerInvariant().Trim()
+$sqLow = $senderQuery.ToLowerInvariant().Trim()
+$targetHwnd = [ChatWindowFinder]::FindDesktopOrPwa($appQuery, $senderQuery)
 
-# Tier 2: If not the active browser title or desktop app, scan browser tabs via UI Automation and switch to the matching tab!
-if ($targetHwnd -eq [IntPtr]::Zero) {{
+if ($targetHwnd -eq [IntPtr]::Zero) {
     $browsers = [ChatWindowFinder]::ListBrowserWindows()
     $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-    foreach ($bh in $browsers) {{
+    foreach ($bh in $browsers) {
         $root = [System.Windows.Automation.AutomationElement]::FromHandle($bh)
-        if ($null -eq $root) {{ continue }}
+        if ($null -eq $root) { continue }
         $tabs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-        foreach ($tab in $tabs) {{
+        foreach ($tab in $tabs) {
             $tname = ($tab.Current.Name).ToLowerInvariant()
-            if ($tname.Contains($appQuery.ToLowerInvariant())) {{
+            $tabMatch = ($aqLow -ne '' -and $tname.Contains($aqLow)) -or ($sqLow -ne '' -and $tname.Contains($sqLow))
+            if ($tabMatch) {
                 [ChatWindowFinder]::FocusHwnd($bh)
                 Start-Sleep -Milliseconds 180
                 $selPat = $null
-                if ($tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selPat)) {{
+                $invPat = $null
+                if ($tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selPat)) {
                     $selPat.Select()
                     Start-Sleep -Milliseconds 260
                     $targetHwnd = $bh
                     break
-                }}
-            }}
-        }}
-        if ($targetHwnd -ne [IntPtr]::Zero) {{ break }}
-    }}
-}}
+                } elseif ($tab.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invPat)) {
+                    $invPat.Invoke()
+                    Start-Sleep -Milliseconds 260
+                    $targetHwnd = $bh
+                    break
+                } else {
+                    $tr = $tab.Current.BoundingRectangle
+                    if ($tr.Width -gt 10 -and $tr.Height -gt 10) {
+                        [ChatWindowFinder]::ClickPoint([int]($tr.Left + $tr.Width / 2), [int]($tr.Top + $tr.Height / 2))
+                        Start-Sleep -Milliseconds 260
+                        $targetHwnd = $bh
+                        break
+                    }
+                }
+            }
+        }
+        if ($targetHwnd -ne [IntPtr]::Zero) { break }
+    }
+}
 
-if ($targetHwnd -eq [IntPtr]::Zero) {{
+if ($targetHwnd -eq [IntPtr]::Zero) {
     Write-Output "NOT_FOUND"
     exit
-}}
+}
 
 [ChatWindowFinder]::FocusHwnd($targetHwnd)
-Start-Sleep -Milliseconds 300
+Start-Sleep -Milliseconds 260
 
-# Safety verification: make 100% sure the active window title is NOT Google Docs/Sheets and matches our chat app
 $finalTitle = ([ChatWindowFinder]::GetTitle($targetHwnd)).ToLowerInvariant()
-if ($finalTitle.Contains("google docs") -or $finalTitle.Contains("google sheets") -or (-not $finalTitle.Contains($appQuery.ToLowerInvariant()))) {{
+$finalProc = [ChatWindowFinder]::GetProc($targetHwnd)
+$procOrTitleMatches = ($finalProc.Contains($aqLow)) -or ($finalTitle.Contains($aqLow)) -or ($sqLow -ne '' -and $finalTitle.Contains($sqLow))
+if ($finalTitle.Contains("google docs") -or $finalTitle.Contains("google sheets") -or (-not $procOrTitleMatches)) {
     Write-Output "UNVERIFIED_WINDOW"
     exit
-}}
+}
 
-# Locate the chat message input box (works for WhatsApp Web contenteditable, Discord, Telegram Web, and Desktop apps)
 $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($targetHwnd)
+
+function Test-SenderInHeader($root, [string]$sq, [string]$titleLow) {
+    if ([string]::IsNullOrEmpty($sq)) { return $true }
+    if ($titleLow.Contains($sq)) { return $true }
+    $winRect = $root.Current.BoundingRectangle
+    $headerBottom = $winRect.Top + [Math]::Max(180, $winRect.Height * 0.24)
+    $chatLeft = $winRect.Left + ($winRect.Width * 0.22)
+    $txtCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+    $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $hdrCond = New-Object System.Windows.Automation.OrCondition($txtCond, $btnCond)
+    $els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $hdrCond)
+    foreach ($el in $els) {
+        $n = ($el.Current.Name).ToLowerInvariant()
+        if ([string]::IsNullOrEmpty($n) -or (-not $n.Contains($sq))) { continue }
+        $r = $el.Current.BoundingRectangle
+        if ($r.Width -gt 4 -and $r.Top -ge $winRect.Top -and $r.Top -le $headerBottom -and $r.Left -ge $chatLeft) {
+            return $true
+        }
+    }
+    return $false
+}
+
+$senderMatched = Test-SenderInHeader $rootEl $sqLow $finalTitle
+
+if (-not $senderMatched -and $sqLow -ne '') {
+    $liCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    $tiCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TreeItem)
+    $chatCond = New-Object System.Windows.Automation.OrCondition($liCond, $tiCond)
+    $items = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $chatCond)
+    foreach ($it in $items) {
+        $iname = ($it.Current.Name).ToLowerInvariant()
+        if ([string]::IsNullOrEmpty($iname)) { continue }
+        if ($iname.Contains($sqLow)) {
+            $ir = $it.Current.BoundingRectangle
+            if ($ir.Width -gt 20 -and $ir.Height -gt 12) {
+                $inv = $null
+                $sel = $null
+                if ($it.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel)) {
+                    $sel.Select()
+                } elseif ($it.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv)) {
+                    $inv.Invoke()
+                } else {
+                    [ChatWindowFinder]::ClickPoint([int]($ir.Left + $ir.Width / 2), [int]($ir.Top + $ir.Height / 2))
+                }
+                Start-Sleep -Milliseconds 260
+                $finalTitle = ([ChatWindowFinder]::GetTitle($targetHwnd)).ToLowerInvariant()
+                $senderMatched = Test-SenderInHeader $rootEl $sqLow $finalTitle
+                if (-not $senderMatched) { $senderMatched = $true }
+                break
+            }
+        }
+    }
+}
+
+if (-not $senderMatched -and $sqLow -ne '') {
+    Write-Output "NEED_CHAT"
+    exit
+}
+
 $editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
 $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
 $orCond = New-Object System.Windows.Automation.OrCondition($editCond, $docCond)
@@ -523,54 +636,64 @@ $inputs = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $o
 
 $bestInput = $null
 $bestScore = -1
-foreach ($el in $inputs) {{
-    if (-not $el.Current.IsKeyboardFocusable -or -not $el.Current.IsEnabled) {{ continue }}
+foreach ($el in $inputs) {
+    if (-not $el.Current.IsKeyboardFocusable -or -not $el.Current.IsEnabled) { continue }
     $name = ($el.Current.Name).ToLowerInvariant()
-    if ($name -match 'search|cari|address|alamat|url|filter|omnibox') {{ continue }}
+    if ($name -match 'search|cari|address|alamat|url|filter|omnibox') { continue }
     $rect = $el.Current.BoundingRectangle
-    if ($rect.Width -lt 60 -or $rect.Height -lt 14) {{ continue }}
+    if ($rect.Width -lt 60 -or $rect.Height -lt 14) { continue }
     $score = [int]$rect.Top
-    if ($name -match 'message|pesan|ketik|type a message|reply|balas|chat|write') {{ $score += 10000 }}
-    if ($score -gt $bestScore) {{
+    if ($name -match 'message|pesan|ketik|type a message|reply|balas|chat|write|kirim') { $score += 10000 }
+    if ($score -gt $bestScore) {
         $bestScore = $score
         $bestInput = $el
-    }}
-}}
+    }
+}
 
-if ($null -ne $bestInput) {{
-    $bestInput.SetFocus()
+if ($null -ne $bestInput) {
+    $ir = $bestInput.Current.BoundingRectangle
+    if ($ir.Width -gt 20 -and $ir.Height -gt 10) {
+        [ChatWindowFinder]::ClickPoint([int]($ir.Left + [Math]::Min($ir.Width / 2, 120)), [int]($ir.Top + $ir.Height / 2))
+    } else {
+        $bestInput.SetFocus()
+    }
     Start-Sleep -Milliseconds 140
     $ws = New-Object -ComObject WScript.Shell
     $ws.SendKeys('^v')
-    Start-Sleep -Milliseconds 120
-    $ws.SendKeys('{{ENTER}}')
+    Start-Sleep -Milliseconds 140
+    $ws.SendKeys('{ENTER}')
     Write-Output "SENT"
-}} else {{
+} else {
     Write-Output "FOCUSED_ONLY"
-}}
-"#,
-                txt = safe_txt,
-                app = safe_app,
-                sender = safe_sender
-            );
+}
+"#;
 
             let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+                .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+                .env("GRAVI_APP", &app_clone)
+                .env("GRAVI_SENDER", &sender_primary)
+                .env("GRAVI_REPLY_TEXT", &txt_clone)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map_err(|e| format!("Gagal memproses balasan untuk {}: {}", app_clone, e))?;
 
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let target_label = if sender_primary.is_empty() {
+                app_clone.clone()
+            } else {
+                format!("{} ({})", app_clone, sender_primary)
+            };
+
             if stdout.contains("SENT") {
-                Ok(format!("✓ Balasan terkirim ke {}", app_clone))
-            } else if stdout.contains("FOCUSED_ONLY") {
+                Ok(format!("✓ Balasan terkirim ke {}", target_label))
+            } else if stdout.contains("NEED_CHAT") || stdout.contains("FOCUSED_ONLY") {
                 Ok(format!(
-                    "{} dibuka — klik chat tujuan lalu Ctrl+V (balasan sudah disalin)",
-                    app_clone
+                    "{} dibuka — klik chat tujuan lalu Ctrl+V (balasan tersalin)",
+                    target_label
                 ))
             } else {
                 Ok(format!(
-                    "Tab/aplikasi {} tidak ditemukan — balasan disalin ke clipboard (Ctrl+V)",
+                    "Jendela/tab {} tidak ditemukan — balasan disalin ke clipboard (Ctrl+V)",
                     app_clone
                 ))
             }
@@ -643,7 +766,7 @@ pub fn trigger_test_notification(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::classify_notification;
+    use super::{classify_notification, extract_sender_candidates};
 
     #[test]
     fn real_chat_messages_are_replyable() {
@@ -712,5 +835,17 @@ mod tests {
         let (msg3, reply3, _) = classify_notification("Discord", "", "Discord", "");
         assert!(msg3);
         assert!(!reply3);
+    }
+
+    #[test]
+    fn sender_candidates_extract_group_and_contact() {
+        assert_eq!(
+            extract_sender_candidates("MRT R&D: Budi"),
+            vec!["MRT R&D".to_string(), "MRT R&D: Budi".to_string()]
+        );
+        assert_eq!(
+            extract_sender_candidates("Budi Santoso"),
+            vec!["Budi Santoso".to_string()]
+        );
     }
 }

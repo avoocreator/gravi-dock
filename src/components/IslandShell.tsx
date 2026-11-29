@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Bot,
   CalendarDays,
@@ -136,6 +137,7 @@ export const IslandShell: React.FC = () => {
     formatClock(settings.clock_24h, settings.show_seconds)
   );
   const [replyText, setReplyText] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
   const [replyStatus, setReplyStatus] = useState<string | null>(null);
   const [isHoveringPopup, setIsHoveringPopup] = useState(false);
 
@@ -231,7 +233,9 @@ export const IslandShell: React.FC = () => {
       clearTimeout(notifAutoDismissRef.current);
       notifAutoDismissRef.current = null;
     }
-    if (!activeNotif || isHoveringPopup || replyText.trim().length > 0) return;
+    if (!activeNotif || isHoveringPopup || replyText.trim().length > 0 || sendingReply || replyStatus) {
+      return;
+    }
     const dur = Math.max(4500, (settings.hud_duration_ms || 3500) + 1800);
     notifAutoDismissRef.current = setTimeout(() => {
       dismissOsNotification();
@@ -239,7 +243,7 @@ export const IslandShell: React.FC = () => {
     return () => {
       if (notifAutoDismissRef.current) clearTimeout(notifAutoDismissRef.current);
     };
-  }, [activeNotif, isHoveringPopup, replyText, settings.hud_duration_ms, dismissOsNotification]);
+  }, [activeNotif, isHoveringPopup, replyText, sendingReply, replyStatus, settings.hud_duration_ms, dismissOsNotification]);
 
   useLayoutEffect(() => {
     if (collapseUnmountTimerRef.current) {
@@ -514,15 +518,19 @@ export const IslandShell: React.FC = () => {
 
   const handleSendQuickReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyText.trim() || !activeNotif) return;
+    if (!replyText.trim() || !activeNotif || sendingReply) return;
     const msg = replyText;
     setReplyText("");
+    setSendingReply(true);
+    setReplyStatus(`Mengirim ke ${activeNotif.app_name}...`);
     const res = await replyToNotification(msg);
+    setSendingReply(false);
     setReplyStatus(res);
+    const isDirectSent = res.startsWith("✓");
     setTimeout(() => {
       setReplyStatus(null);
       dismissOsNotification();
-    }, 1100);
+    }, isDirectSent ? 1400 : 3200);
   };
 
   if (mode === "hidden" && !showHudPopup && !showNotifPopup) {
@@ -826,14 +834,26 @@ export const IslandShell: React.FC = () => {
             <form onSubmit={handleSendQuickReply} className="flex items-center gap-1.5 pt-0.5">
               <input
                 value={replyText}
+                disabled={sendingReply}
                 onChange={(e) => setReplyText(e.target.value)}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  if (isTauriRuntime()) {
+                    void getCurrentWindow().setFocus().catch(() => {});
+                  }
+                }}
+                onFocus={() => {
+                  if (isTauriRuntime()) {
+                    void getCurrentWindow().setFocus().catch(() => {});
+                  }
+                }}
                 onClick={(e) => e.stopPropagation()}
                 placeholder={`Balas cepat ke ${activeNotif.app_name}...`}
-                className="flex-1 bg-white/[0.07] border border-white/15 rounded-xl px-2.5 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-sky-400/60"
+                className="flex-1 bg-white/[0.07] border border-white/15 rounded-xl px-2.5 py-1 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:border-sky-400/60 disabled:opacity-50"
               />
               <button
                 type="submit"
-                disabled={!replyText.trim()}
+                disabled={!replyText.trim() || sendingReply}
                 className="p-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-zinc-950 transition shrink-0"
                 title="Kirim balasan"
               >
@@ -843,7 +863,17 @@ export const IslandShell: React.FC = () => {
           )}
 
           {replyStatus && (
-            <div className="text-[10px] text-emerald-300 px-1">{replyStatus}</div>
+            <div
+              className={`text-[10px] px-1 ${
+                replyStatus.startsWith("✓")
+                  ? "text-emerald-300"
+                  : sendingReply
+                  ? "text-sky-300"
+                  : "text-amber-300"
+              }`}
+            >
+              {replyStatus}
+            </div>
           )}
         </div>
       )}
