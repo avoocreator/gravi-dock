@@ -201,6 +201,107 @@ fn ascii_fallback_filename(name: &str) -> String {
     }
 }
 
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn build_store_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    let mut used_names: HashMap<String, usize> = HashMap::new();
+    let mut count: u16 = 0;
+
+    for (raw_name, data) in entries {
+        if count == u16::MAX {
+            break;
+        }
+        let base = sanitize_filename(raw_name);
+        let entry_name = match used_names.get_mut(&base) {
+            Some(c) => {
+                *c += 1;
+                let p = std::path::Path::new(&base);
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext.is_empty() {
+                    format!("{} ({})", stem, *c)
+                } else {
+                    format!("{} ({}).{}", stem, *c, ext)
+                }
+            }
+            None => {
+                used_names.insert(base.clone(), 0);
+                base
+            }
+        };
+
+        let name_bytes = entry_name.as_bytes();
+        let crc = crc32(data);
+        let size = data.len() as u32;
+        let offset = out.len() as u32;
+
+        // Local file header (UTF-8 flag 0x0800, method 0 = Store)
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0x0800u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+
+        count += 1;
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+
+    // End of central directory record
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+
+    out
+}
+
 fn url_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -268,6 +369,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;overflow:hidde
 .file-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);min-width:0}
 .file-info{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
 .ext-tag{font-size:10px;font-weight:700;font-family:ui-monospace,monospace;padding:5px 7px;border-radius:8px;background:#1a2030;color:#7dd3fc;flex-shrink:0;text-transform:uppercase}
+.thumb{width:38px;height:38px;border-radius:8px;object-fit:cover;flex-shrink:0;background:#1a2030;border:1px solid rgba(255,255,255,.1)}
+.dl-all{display:none;width:100%;min-height:44px;margin-bottom:10px;padding:10px 14px;border-radius:12px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.35);color:#7dd3fc;font-size:13.5px;font-weight:700;text-decoration:none;align-items:center;justify-content:center}
 .file-meta{min-width:0;flex:1}
 .file-name{font-size:13.5px;font-weight:600;color:#f4f4f8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-size{font-size:11.5px;color:#9ca3af;font-family:ui-monospace,monospace;margin-top:2px}
@@ -319,6 +422,7 @@ textarea{width:100%;background:#08090f;color:#f4f4f8;border:1px solid rgba(255,2
       <div class="sec-title" id="recvTitle">Masuk dari Laptop</div>
       <label class="tog"><input type="checkbox" id="autoSave" checked> Auto-simpan</label>
     </div>
+    <a class="dl-all" id="dlAllBtn" href="/download-all" download="GraviDrop-files.zip">Simpan Semua</a>
     <div class="file-list" id="fileList"></div>
     <div class="status" id="autoSt" style="color:#7dd3fc"></div>
   </section>
@@ -350,11 +454,24 @@ function fileExt(name) {
   const i = name.lastIndexOf('.');
   return i > 0 ? name.slice(i + 1, i + 5) : 'FILE';
 }
+function isImage(name) {
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
+}
 function isPreviewable(name) {
   return /\.(png|jpe?g|gif|webp|svg|pdf|txt|md|json|mp4|webm|mp3)$/i.test(name);
 }
 function renderFiles() {
   const el = document.getElementById('fileList');
+  const dlAllBtn = document.getElementById('dlAllBtn');
+  if (dlAllBtn) {
+    if (files.length > 1) {
+      dlAllBtn.style.display = 'inline-flex';
+      dlAllBtn.textContent = `Simpan Semua (${files.length} file, ZIP)`;
+      dlAllBtn.href = `/download-all?v=${files.length}`;
+    } else {
+      dlAllBtn.style.display = 'none';
+    }
+  }
   if (!files.length) {
     el.innerHTML = '<div class="empty">Belum ada file dari laptop. Pilih atau tarik file di Gravi laptop agar muncul di sini.</div>';
     return;
@@ -362,12 +479,16 @@ function renderFiles() {
   el.innerHTML = files.map((f) => {
     const safeName = escHtml(f.name);
     const ext = escHtml(fileExt(f.name));
+    const viewUrl = `/view/${encodeURIComponent(f.id)}`;
+    const iconHtml = isImage(f.name)
+      ? `<img class="thumb" src="${viewUrl}" width="38" height="38" alt="" loading="lazy">`
+      : `<span class="ext-tag">${ext}</span>`;
     const viewBtn = isPreviewable(f.name)
-      ? `<a class="act-btn" href="/view/${encodeURIComponent(f.id)}" target="_blank" rel="noopener">Lihat</a>`
+      ? `<a class="act-btn" href="${viewUrl}" target="_blank" rel="noopener">Lihat</a>`
       : '';
     return `<div class="file-card">
       <div class="file-info">
-        <span class="ext-tag">${ext}</span>
+        ${iconHtml}
         <div class="file-meta">
           <div class="file-name">${safeName}</div>
           <div class="file-size">${fmtSz(f.size_bytes)}</div>
@@ -634,6 +755,55 @@ async fn handle_http_connection(
             html
         );
         let _ = stream.write_all(resp.as_bytes()).await;
+    } else if method == "GET" && path_only == "/download-all" {
+        let files = state.shared_files.lock().await.clone();
+        if files.is_empty() {
+            let _ = stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 8\r\nConnection: close\r\n\r\nNo Files")
+                .await;
+            return;
+        }
+        let zip_result = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, &'static str> {
+            const MAX_BATCH_BYTES: usize = 512 * 1024 * 1024;
+            let mut entries = Vec::new();
+            let mut total_bytes: usize = 0;
+            for f in files {
+                if let Ok(bytes) = std::fs::read(&f.path) {
+                    total_bytes = total_bytes.saturating_add(bytes.len());
+                    if total_bytes > MAX_BATCH_BYTES {
+                        return Err("too_large");
+                    }
+                    entries.push((f.name, bytes));
+                }
+            }
+            if entries.is_empty() {
+                return Err("not_found");
+            }
+            Ok(build_store_zip(&entries))
+        })
+        .await;
+
+        match zip_result {
+            Ok(Ok(zip_bytes)) => {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"GraviDrop-files.zip\"\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    zip_bytes.len()
+                );
+                if stream.write_all(header.as_bytes()).await.is_ok() {
+                    let _ = stream.write_all(&zip_bytes).await;
+                }
+            }
+            Ok(Err("too_large")) => {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\nToo Large")
+                    .await;
+            }
+            _ => {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found")
+                    .await;
+            }
+        }
     } else if method == "GET" && (path_only.starts_with("/download/") || path_only.starts_with("/view/")) {
         let inline_mode = path_only.starts_with("/view/");
         let id = path_only
@@ -1130,7 +1300,8 @@ pub fn reveal_drop_item(path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        mime_type_for_name, rfc5987_encode, sanitize_filename, unique_save_path, url_decode,
+        build_store_zip, crc32, mime_type_for_name, rfc5987_encode, sanitize_filename,
+        unique_save_path, url_decode,
     };
 
     #[test]
@@ -1149,5 +1320,20 @@ mod tests {
         let (_p2, n2) = unique_save_path(&dir, "note.txt");
         assert_eq!(n2, "note (1).txt");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crc32_and_store_zip_headers_are_valid() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let zip = build_store_zip(&[
+            ("a.txt".to_string(), b"hello".to_vec()),
+            ("a.txt".to_string(), b"world!".to_vec()),
+        ]);
+        // Starts with PK\x03\x04 local header and ends with PK\x05\x06 EOCD
+        assert!(zip.starts_with(b"PK\x03\x04"));
+        assert!(zip.windows(4).any(|w| w == b"PK\x01\x02"));
+        assert!(zip.windows(4).any(|w| w == b"PK\x05\x06"));
+        // Deduplicated duplicate name in archive
+        assert!(zip.windows(9).any(|w| w == b"a (1).txt"));
     }
 }
