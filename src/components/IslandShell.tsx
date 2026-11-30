@@ -422,24 +422,26 @@ export const IslandShell: React.FC = () => {
   };
 
   const scheduleHoverClose = () => {
-    if (!settings.open_on_hover || mode !== "expanded") return;
-    if (permissions.length > 0 || isDraggingFile) return;
+    const st = useIslandStore.getState();
+    if (!st.settings.open_on_hover || st.mode !== "expanded") return;
+    if (st.permissions.length > 0 || st.isDraggingFile || st.localDropPicking) return;
 
     if (hoverCloseTimerRef.current) clearTimeout(hoverCloseTimerRef.current);
-    const delayMs = Math.max(120, settings.hover_close_delay_ms ?? 450);
+    const delayMs = Math.max(120, st.settings.hover_close_delay_ms ?? 450);
     hoverCloseTimerRef.current = setTimeout(() => {
       hoverCloseTimerRef.current = null;
-      const st = useIslandStore.getState();
+      const cur = useIslandStore.getState();
       const activeTag = document.activeElement?.tagName ?? "";
       const isEditing =
         activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
       if (
-        st.mode === "expanded" &&
-        st.permissions.length === 0 &&
-        !st.isDraggingFile &&
+        cur.mode === "expanded" &&
+        cur.permissions.length === 0 &&
+        !cur.isDraggingFile &&
+        !cur.localDropPicking &&
         !isEditing
       ) {
-        st.setMode("compact");
+        cur.setMode("compact");
       }
     }, delayMs);
   };

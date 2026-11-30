@@ -230,6 +230,7 @@ interface IslandStore {
   // Local Drop
   localDrop: LocalDropStatus;
   localDropLoading: boolean;
+  localDropPicking: boolean;
   hardwareStatus: HardwareStatus;
   hardwareLoading: boolean;
   focusHabits: FocusHabitItem[];
@@ -307,6 +308,10 @@ interface IslandStore {
   refreshLocalDrop: () => Promise<void>;
   toggleLocalDropServer: () => Promise<void>;
   removeLocalDropFile: (id: string) => Promise<void>;
+  pickLocalDropFiles: () => Promise<void>;
+  openDropFolder: () => Promise<string | null>;
+  openDropItem: (path: string) => Promise<string | null>;
+  revealDropItem: (path: string) => Promise<string | null>;
   pushReceivedDropItem: (item: ReceivedDropItem) => void;
   setLocalDropClients: (count: number) => void;
 
@@ -405,6 +410,7 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
     save_dir: "",
   },
   localDropLoading: false,
+  localDropPicking: false,
   hardwareStatus: {
     laptop_battery: { has_battery: true, percent: 100, charging: false },
     bluetooth_devices: [],
@@ -1163,9 +1169,17 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
       activeTab: "drop",
     }));
     if (isTauriRuntime() && paths.length > 0) {
-      void tauriApi.addLocalDropFiles(paths).then((st) => {
-        if (st) set({ localDrop: st });
-      }).catch(() => {});
+      void (async () => {
+        try {
+          if (!get().localDrop.running) {
+            const started = await tauriApi.startLocalDrop();
+            if (started) set({ localDrop: started });
+          }
+          const st = await tauriApi.addLocalDropFiles(paths);
+          if (st) set({ localDrop: st });
+        } catch {
+        }
+      })();
     }
   },
 
@@ -1271,6 +1285,58 @@ export const useIslandStore = create<IslandStore>((set, get) => ({
       const st = await tauriApi.removeLocalDropFile(id);
       if (st) set({ localDrop: st });
     } catch {
+    }
+  },
+
+  pickLocalDropFiles: async () => {
+    if (!isTauriRuntime()) return;
+    set({ localDropPicking: true });
+    try {
+      if (!get().localDrop.running) {
+        const started = await tauriApi.startLocalDrop();
+        if (started) set({ localDrop: started });
+      }
+      const st = await tauriApi.pickLocalDropFiles();
+      if (st) {
+        set({ localDrop: st });
+        if (st.shared_files.length > 0) {
+          const { settings } = get();
+          playGraviSound("happy", settings.sound_enabled, settings.sound_volume);
+        }
+      }
+    } catch {
+    } finally {
+      set({ localDropPicking: false });
+    }
+  },
+
+  openDropFolder: async () => {
+    if (!isTauriRuntime()) return "Hanya tersedia di aplikasi desktop.";
+    try {
+      await tauriApi.openDropFolder();
+      return null;
+    } catch (err) {
+      return `Gagal membuka folder: ${String(err)}`;
+    }
+  },
+
+  openDropItem: async (path) => {
+    if (!isTauriRuntime()) return "Hanya tersedia di aplikasi desktop.";
+    try {
+      await tauriApi.openDropItem(path);
+      return null;
+    } catch (err) {
+      return `Gagal membuka file: ${String(err)}`;
+    }
+  },
+
+  revealDropItem: async (path) => {
+    if (!isTauriRuntime()) return "Hanya tersedia di aplikasi desktop.";
+    try {
+      await tauriApi.revealDropItem(path);
+      return null;
+    } catch (err) {
+      return `Gagal membuka Explorer: ${String(err)}`;
     }
   },
 
