@@ -1,6 +1,6 @@
 [package]
 name = "gravi"
-version = "0.1.0"
+version = "0.2.0"
 description = "Gravi — AI desktop & CLI monitor, GitHub, Google Calendar, Local Drop, Media, Per-App Mixer, System HUD & Notifications for Windows and Linux"
 authors = ["Gravi Contributors"]
 edition = "2021"
