@@ -224,131 +224,296 @@ fn url_decode(s: &str) -> String {
 }
 
 fn mobile_web_ui(files: &[SharedDropFile]) -> String {
-    let files_json = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_string());
-    format!(
-        r#"<!DOCTYPE html>
+    let files_json = serde_json::to_string(files)
+        .unwrap_or_else(|_| "[]".to_string())
+        .replace("</", "<\\/");
+    let tpl = r#"<!DOCTYPE html>
 <html lang="id"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gravi iDrop · Instant Transfer</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gravi Quick Share</title>
 <style>
-*{{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}}
-body{{margin:0;background:#09090f;color:#f4f4f8;padding:16px;max-width:480px;margin:0 auto}}
-.hdr{{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}}
-h1{{font-size:18px;margin:0}}.badge{{font-size:11px;padding:4px 10px;border-radius:999px;background:rgba(74,222,128,.16);color:#4ade80;border:1px solid rgba(74,222,128,.35)}}
-.card{{background:#13131d;border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:14px;margin-bottom:12px}}
-.lbl{{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#9ca3af;margin-bottom:8px;font-weight:600;display:flex;justify-content:space-between;align-items:center}}
-.btn{{display:block;width:100%;padding:11px;border-radius:12px;border:0;background:#38bdf8;color:#08080c;font-weight:700;font-size:14px;cursor:pointer;margin-top:8px}}
-.btn:disabled{{opacity:.5}}
-textarea,input[type=file]{{width:100%;background:#09090f;color:#fff;border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:10px;font-size:14px}}
-.file-row{{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:11px;background:rgba(255,255,255,.05);color:#fff;text-decoration:none;margin-bottom:6px;font-size:13px}}
-.sz{{color:#38bdf8;font-size:11px;font-family:monospace;margin-left:8px;white-space:nowrap}}
-.empty{{font-size:12px;color:#6b7280;text-align:center;padding:8px}}
-.prog{{height:5px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden;margin-top:8px;display:none}}
-.prog>div{{height:100%;background:#4ade80;width:0%;transition:width .12s}}
-#st{{font-size:12px;color:#4ade80;margin-top:8px;min-height:16px}}
-label.tog{{font-size:11px;color:#cbd5e1;display:flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;font-weight:500}}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#08090f;color:#f4f4f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;overflow-x:hidden;-webkit-tap-highlight-color:transparent}
+body{max-width:540px;margin:0 auto;padding:clamp(14px,4vw,22px)}
+.hdr{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.logo{width:34px;height:34px;border-radius:10px;background:#161926;border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;color:#f4f4f8;flex-shrink:0}
+h1{font-size:17px;line-height:1.2;margin:0;font-weight:700;letter-spacing:-.01em}
+.sub{font-size:12px;color:#9ca3af;margin-top:2px}
+.badge{font-size:11px;font-weight:600;padding:6px 11px;border-radius:999px;background:rgba(74,222,128,.14);color:#4ade80;border:1px solid rgba(74,222,128,.3);white-space:nowrap;flex-shrink:0}
+.badge.off{background:rgba(251,191,36,.12);color:#fcd34d;border-color:rgba(251,191,36,.3)}
+.card{background:#11131d;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:15px;margin-bottom:14px}
+.sec-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.sec-title{font-size:13px;font-weight:700;color:#f4f4f8}
+.sec-hint{font-size:11.5px;color:#9ca3af}
+.drop-zone{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:118px;padding:18px 14px;border-radius:14px;border:1.5px dashed rgba(56,189,248,.45);background:rgba(56,189,248,.06);text-align:center;cursor:pointer;transition:border-color .15s,background-color .15s}
+.drop-zone.drag{border-color:#4ade80;background:rgba(74,222,128,.1)}
+.drop-zone:focus-within{outline:2px solid #38bdf8;outline-offset:2px}
+.drop-ico{width:38px;height:38px;border-radius:11px;background:#161e2e;color:#38bdf8;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700}
+.drop-main{font-size:14px;font-weight:700;color:#f4f4f8}
+.drop-sub{font-size:12px;color:#9ca3af}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.prog-box{margin-top:12px;display:none}
+.prog-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;margin-bottom:6px}
+.prog-name{color:#e4e4e7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.prog-spd{color:#38bdf8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;white-space:nowrap}
+.prog-track{height:6px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden}
+.prog-fill{height:100%;width:0%;background:#4ade80;border-radius:999px;transition:width .1s linear}
+.status{font-size:12.5px;margin-top:10px;min-height:18px;color:#4ade80;word-break:break-word}
+.status.err{color:#fca5a5}
+.tog{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:#cbd5e1;min-height:36px;padding:4px 8px;border-radius:10px;background:rgba(255,255,255,.04);cursor:pointer}
+.tog input{width:16px;height:16px;accent-color:#4ade80;cursor:pointer}
+.file-list{display:flex;flex-direction:column;gap:8px}
+.file-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06);min-width:0}
+.file-info{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.ext-tag{font-size:10px;font-weight:700;font-family:ui-monospace,monospace;padding:5px 7px;border-radius:8px;background:#1a2030;color:#7dd3fc;flex-shrink:0;text-transform:uppercase}
+.file-meta{min-width:0;flex:1}
+.file-name{font-size:13.5px;font-weight:600;color:#f4f4f8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-size{font-size:11.5px;color:#9ca3af;font-family:ui-monospace,monospace;margin-top:2px}
+.file-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.act-btn{min-height:40px;padding:0 12px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.06);color:#f4f4f8;font-size:12.5px;font-weight:600;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.act-btn.primary{background:#38bdf8;border-color:#38bdf8;color:#08090f;font-weight:700}
+.act-btn:focus-visible,.btn:focus-visible,textarea:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
+.empty{font-size:12.5px;color:#9ca3af;padding:14px 8px;text-align:center;border-radius:12px;background:rgba(255,255,255,.02)}
+textarea{width:100%;background:#08090f;color:#f4f4f8;border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:12px;font-size:14px;font-family:inherit;resize:vertical;min-height:68px}
+.btn{display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:46px;padding:11px 16px;border-radius:12px;border:0;background:#38bdf8;color:#08090f;font-weight:700;font-size:14px;cursor:pointer;margin-top:10px}
+.btn.sec{background:#4ade80;color:#062312}
+.btn:disabled{opacity:.5;cursor:not-allowed}
 </style></head><body>
-<div class="hdr">
-  <h1>Gravi iDrop</h1>
-  <span class="badge" id="liveBadge">● Terhubung</span>
-</div>
-
-<div class="card">
-  <div class="lbl">
-    <span>Masuk dari Laptop (iDrop)</span>
-    <label class="tog"><input type="checkbox" id="autoSave" checked> Auto-simpan</label>
+<header class="hdr">
+  <div class="brand">
+    <div class="logo">G</div>
+    <div>
+      <h1>Gravi Quick Share</h1>
+      <div class="sub">Transfer langsung lewat Wi-Fi lokal</div>
+    </div>
   </div>
-  <div id="fileList"></div>
-  <div id="autoSt" style="font-size:11px;color:#38bdf8;margin-top:4px"></div>
-</div>
+  <span class="badge" id="liveBadge">● Terhubung</span>
+</header>
 
-<div class="card">
-  <div class="lbl"><span>Kirim File ke Laptop (Langsung ke Storage)</span></div>
-  <input type="file" id="fi" multiple>
-  <div class="prog" id="progWrap"><div id="progBar"></div></div>
-  <button class="btn" id="upBtn" onclick="sendFiles()">Kirim Cepat ke Laptop</button>
-  <div id="st"></div>
-</div>
+<main>
+  <section class="card" aria-labelledby="sendTitle">
+    <div class="sec-head">
+      <div class="sec-title" id="sendTitle">Kirim ke Laptop</div>
+      <div class="sec-hint">Langsung masuk ke Downloads/GraviDrop</div>
+    </div>
+    <label class="drop-zone" id="dropZone" for="fi">
+      <div class="drop-ico">+</div>
+      <div class="drop-main">Pilih Foto, Video, atau File</div>
+      <div class="drop-sub">Tap di sini, langsung terkirim otomatis</div>
+      <input type="file" id="fi" multiple>
+    </label>
+    <div class="prog-box" id="progWrap">
+      <div class="prog-meta">
+        <span class="prog-name" id="progName">Menyiapkan...</span>
+        <span class="prog-spd" id="progSpeed">0%</span>
+      </div>
+      <div class="prog-track"><div class="prog-fill" id="progBar"></div></div>
+    </div>
+    <div class="status" id="st" role="status" aria-live="polite"></div>
+  </section>
 
-<div class="card">
-  <div class="lbl"><span>Kirim Teks / Link ke Laptop</span></div>
-  <textarea id="tx" rows="2" placeholder="Paste link atau catatan..."></textarea>
-  <button class="btn" style="background:#4ade80" onclick="sendText()">Kirim Teks</button>
-</div>
+  <section class="card" aria-labelledby="recvTitle">
+    <div class="sec-head">
+      <div class="sec-title" id="recvTitle">Masuk dari Laptop</div>
+      <label class="tog"><input type="checkbox" id="autoSave" checked> Auto-simpan</label>
+    </div>
+    <div class="file-list" id="fileList"></div>
+    <div class="status" id="autoSt" style="color:#7dd3fc"></div>
+  </section>
+
+  <section class="card" aria-labelledby="txtTitle">
+    <div class="sec-head">
+      <div class="sec-title" id="txtTitle">Kirim Teks atau Link ke Laptop</div>
+    </div>
+    <textarea id="tx" placeholder="Tempel link atau catatan..."></textarea>
+    <button type="button" class="btn sec" id="txBtn">Kirim Teks ke Gravi</button>
+    <div class="status" id="txSt" role="status"></div>
+  </section>
+</main>
 
 <script>
-let files = {files_json};
-function fmtSz(b){{return b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB';}}
-function renderFiles(){{
-  const el=document.getElementById('fileList');
-  if(!files.length){{el.innerHTML='<div class="empty">Drop file ke Gravi di laptop → otomatis tersimpan ke HP!</div>';return;}}
-  el.innerHTML=files.map(f=>`<a class="file-row" href="/download/${{f.id}}" download="${{f.name}}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${{f.name}}</span><span class="sz">${{fmtSz(f.size_bytes)}}</span></a>`).join('');
-}}
-function triggerAutoSave(f){{
-  const a=document.createElement('a');
-  a.href='/download/'+f.id;
-  a.download=f.name;
+let files = __FILES_JSON__;
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+function fmtSz(b) {
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(b / 1024)) + ' KB';
+}
+function fileExt(name) {
+  const i = name.lastIndexOf('.');
+  return i > 0 ? name.slice(i + 1, i + 5) : 'FILE';
+}
+function isPreviewable(name) {
+  return /\.(png|jpe?g|gif|webp|svg|pdf|txt|md|json|mp4|webm|mp3)$/i.test(name);
+}
+function renderFiles() {
+  const el = document.getElementById('fileList');
+  if (!files.length) {
+    el.innerHTML = '<div class="empty">Belum ada file dari laptop. Pilih atau tarik file di Gravi laptop agar muncul di sini.</div>';
+    return;
+  }
+  el.innerHTML = files.map((f) => {
+    const safeName = escHtml(f.name);
+    const ext = escHtml(fileExt(f.name));
+    const viewBtn = isPreviewable(f.name)
+      ? `<a class="act-btn" href="/view/${encodeURIComponent(f.id)}" target="_blank" rel="noopener">Lihat</a>`
+      : '';
+    return `<div class="file-card">
+      <div class="file-info">
+        <span class="ext-tag">${ext}</span>
+        <div class="file-meta">
+          <div class="file-name">${safeName}</div>
+          <div class="file-size">${fmtSz(f.size_bytes)}</div>
+        </div>
+      </div>
+      <div class="file-acts">
+        ${viewBtn}
+        <a class="act-btn primary" href="/download/${encodeURIComponent(f.id)}" download="${safeName}">Simpan</a>
+      </div>
+    </div>`;
+  }).join('');
+}
+function triggerAutoSave(f) {
+  const a = document.createElement('a');
+  a.href = '/download/' + encodeURIComponent(f.id);
+  a.download = f.name;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  document.getElementById('autoSt').textContent='⚡ Otomatis menyimpan '+f.name+' ke penyimpanan HP...';
-}}
+  document.getElementById('autoSt').textContent = 'Mengunduh otomatis ' + f.name + ' (tap Simpan jika diblokir browser).';
+}
+async function syncFiles() {
+  try {
+    const r = await fetch('/api/files', { cache: 'no-store' });
+    if (r.ok) {
+      files = await r.json();
+      renderFiles();
+    }
+  } catch {}
+}
 renderFiles();
 
-const ev=new EventSource('/events');
-ev.onmessage=(e)=>{{
-  try{{
-    const msg=JSON.parse(e.data);
-    if(msg.type==='new_file'&&msg.file){{
-      if(!files.some(x=>x.id===msg.file.id)) files.unshift(msg.file);
+const ev = new EventSource('/events');
+ev.onmessage = (e) => {
+  try {
+    const msg = JSON.parse(e.data);
+    if (msg.type === 'new_file' && msg.file) {
+      if (!files.some((x) => x.id === msg.file.id)) files.unshift(msg.file);
       renderFiles();
-      if(document.getElementById('autoSave').checked) triggerAutoSave(msg.file);
-    }} else if(msg.type==='remove_file'){{
-      files=files.filter(x=>x.id!==msg.id);
+      if (document.getElementById('autoSave').checked) triggerAutoSave(msg.file);
+    } else if (msg.type === 'remove_file') {
+      files = files.filter((x) => x.id !== msg.id);
       renderFiles();
-    }}
-  }}catch{{}}
-}};
-ev.onerror=()=>{{document.getElementById('liveBadge').textContent='○ Menghubungkan...';}};
-ev.onopen=()=>{{document.getElementById('liveBadge').textContent='● iDrop Aktif';}};
+    }
+  } catch {}
+};
+ev.onerror = () => {
+  const b = document.getElementById('liveBadge');
+  b.textContent = '○ Menyambung...';
+  b.classList.add('off');
+};
+ev.onopen = () => {
+  const b = document.getElementById('liveBadge');
+  b.textContent = '● Terhubung';
+  b.classList.remove('off');
+  syncFiles();
+};
 
-function uploadOne(f, onProg){{
-  return new Promise((resolve,reject)=>{{
-    const xhr=new XMLHttpRequest();
-    xhr.open('POST','/upload?name='+encodeURIComponent(f.name));
-    xhr.upload.onprogress=(e)=>{{if(e.lengthComputable) onProg(Math.round((e.loaded/e.total)*100));}};
-    xhr.onload=()=>xhr.status===200?resolve():reject(new Error('HTTP '+xhr.status));
-    xhr.onerror=()=>reject(new Error('Network error'));
+function uploadOne(f, onProg) {
+  return new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/upload?name=' + encodeURIComponent(f.name));
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      const dt = Math.max(0.05, (performance.now() - t0) / 1000);
+      const mbps = (e.loaded / 1048576) / dt;
+      onProg(Math.round((e.loaded / e.total) * 100), mbps);
+    };
+    xhr.onload = () => xhr.status === 200 ? resolve() : reject(new Error('HTTP ' + xhr.status));
+    xhr.onerror = () => reject(new Error('Koneksi terputus'));
     xhr.send(f);
-  }});
-}}
-async function sendFiles(){{
-  const inp=document.getElementById('fi'),st=document.getElementById('st'),btn=document.getElementById('upBtn');
-  const pw=document.getElementById('progWrap'),pb=document.getElementById('progBar');
-  if(!inp.files.length){{st.textContent='Pilih file dulu.';return;}}
-  btn.disabled=true; pw.style.display='block';
-  for(const f of inp.files){{
-    pb.style.width='0%';
-    st.textContent='Mengirim '+f.name+'...';
-    try{{
-      await uploadOne(f,(p)=>{{pb.style.width=p+'%'; st.textContent='Mengirim '+f.name+' ('+p+'%)';}});
-    }}catch(err){{
-      st.textContent='Gagal mengirim '+f.name; btn.disabled=false; return;
-    }}
-  }}
-  pb.style.width='100%';
-  st.textContent='✓ Langsung tersimpan ke Downloads/GraviDrop!';
-  inp.value=''; btn.disabled=false;
-}}
-async function sendText(){{
-  const tx=document.getElementById('tx'),st=document.getElementById('st');
-  if(!tx.value.trim())return;
-  const r=await fetch('/text',{{method:'POST',body:tx.value}});
-  if(r.ok){{st.textContent='✓ Teks terkirim ke Gravi!';tx.value='';}}
-}}
-</script></body></html>"#,
-        files_json = files_json
-    )
+  });
+}
+
+let uploading = false;
+async function uploadFileList(list) {
+  if (uploading || !list || !list.length) return;
+  uploading = true;
+  const st = document.getElementById('st');
+  const pw = document.getElementById('progWrap');
+  const pb = document.getElementById('progBar');
+  const pn = document.getElementById('progName');
+  const ps = document.getElementById('progSpeed');
+  st.classList.remove('err');
+  pw.style.display = 'block';
+  const total = list.length;
+  try {
+    for (let i = 0; i < total; i++) {
+      const f = list[i];
+      pb.style.width = '0%';
+      pn.textContent = `(${i + 1}/${total}) ${f.name}`;
+      ps.textContent = '0%';
+      st.textContent = '';
+      await uploadOne(f, (pct, mbps) => {
+        pb.style.width = pct + '%';
+        ps.textContent = `${pct}% · ${mbps.toFixed(1)} MB/s`;
+      });
+    }
+    pb.style.width = '100%';
+    ps.textContent = 'Selesai';
+    st.textContent = `✓ ${total} file tersimpan ke Downloads/GraviDrop di laptop.`;
+  } catch (err) {
+    st.classList.add('err');
+    st.textContent = 'Gagal mengirim: ' + (err && err.message ? err.message : 'coba lagi');
+  } finally {
+    document.getElementById('fi').value = '';
+    uploading = false;
+  }
+}
+
+document.getElementById('fi').addEventListener('change', (e) => uploadFileList(e.target.files));
+const dz = document.getElementById('dropZone');
+dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('drag'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+dz.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dz.classList.remove('drag');
+  uploadFileList(e.dataTransfer.files);
+});
+
+async function sendText() {
+  const tx = document.getElementById('tx');
+  const st = document.getElementById('txSt');
+  const btn = document.getElementById('txBtn');
+  if (!tx.value.trim()) return;
+  btn.disabled = true;
+  st.classList.remove('err');
+  try {
+    const r = await fetch('/text', { method: 'POST', body: tx.value });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    st.textContent = '✓ Teks terkirim ke Gravi.';
+    tx.value = '';
+  } catch {
+    st.classList.add('err');
+    st.textContent = 'Gagal mengirim teks.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.getElementById('txBtn').addEventListener('click', sendText);
+document.getElementById('tx').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') sendText();
+});
+</script></body></html>"#;
+    tpl.replace("__FILES_JSON__", &files_json)
 }
 
 async fn handle_http_connection(
